@@ -74,3 +74,7 @@ scripts/ci.sh failles
 
 La commande `scripts/ci.sh` exécute les trois groupes. Le minimum déclaré est
 Rust 1.89. Les vérifications locales de phase 1 utilisent Rust stable 1.99.0 sur macOS ARM64.
+
+## Licence
+
+Copyright (C) 2027 Cédric Lacharmoise. Code publié sous licence [GPL-3.0](LICENSE) (`GPL-3.0-or-later`).
