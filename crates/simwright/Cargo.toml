@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 sim_content.workspace = true
 sim_engine.workspace = true
+sim_industry.workspace = true
 sim_localization.workspace = true
 sim_resources.workspace = true
 sim_units.workspace = true

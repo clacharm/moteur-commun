@@ -58,18 +58,16 @@ Ni les entrées, ni le rendu, ni les éditeurs ne reçoivent un accès mutable a
 
 - sim_units fournit Mass, Power et Energy. sim_resources fournit Stores avec
   add_inventory, open, balance, reserve, complete, release et transfer.
-  sim_content fournit Catalog::load. Ces bibliothèques ne sont pas encore reliées
-  à l’horloge de sim_engine : ce sera l’assemblage de la phase 3.
+  sim_industry fournit Recipe et les machines, que sim_engine relie à l’horloge.
+  sim_content lit ressources et recettes. Détail des fonctions : [index](API.md).
 - sim_core définit SimTime, SimDuration, Sequence, Phase et Scheduler<T>.
   L’agenda bas niveau permet la programmation ponctuelle. Celui du moteur est privé.
-- sim_engine fournit Engine::new, register, submit, enabled, now, pause, resume,
-  is_paused, step, set_speed, drive et run_until. La seule commande est
-  Command::SetEnabled. Les faits observables sont Tick, EnabledChanged et
-  ScheduleExhausted. Une date égale à now est clôturée. Le premier appel périodique
-  survient après une période. Une désactivation conserve la cadence.
+- sim_engine fournit l’horloge, les commandes datées, les rendez-vous uniques, les stocks et les
+  machines. Une date égale à now est clôturée. Le premier appel périodique survient après une
+  période. Une désactivation conserve la cadence.
 - Le rappel reçoit la date et le fait. Il peut alimenter un journal local de test.
-  Il ne peut pas emprunter de nouveau le moteur en écriture. Un rendez-vous isolé,
-  une commande métier, une lecture des stocks ou une sauvegarde exigent une extension.
+  Il ne peut pas emprunter de nouveau le moteur en écriture.
+  La sauvegarde reste à faire.
 
 ## 3. Registre des demandes d’évolution
 
@@ -83,9 +81,9 @@ lier le code, la version et les tests puis retirer le double de test corresponda
 | Demande | Interface proposée et invariant | Preuve |
 |---|---|---|
 | MC-01 · Phase 2 · livré dans sim_resources | Définir les quantités typées, consulter total, réservé et libre, réserver une entrée et une place de sortie, libérer ou transférer atomiquement. Retourner un identifiant de réservation ou un refus précis. | Deux ordres se disputent la dernière pièce. Deux chargements se disputent la dernière place d’une cuve. Un seul engagement réussit. |
-| MC-02 · Phase 3 | Programmer une échéance unique et renvoyer un jeton révocable. Annuler par jeton, refuser une date clôturée et ignorer une ancienne génération invalidée. | Une opération annulée ne livre rien. Une arrivée replanifiée invalide l’ancienne. |
-| MC-03 · Phase 3 | Calculer les besoins nets depuis recettes et stocks libres. Démarrer un cycle validé et consulter son bilan matière, puissance, énergie, pertes et motif d’arrêt. | Assembler puis démonter un produit. Raffiner un lot puis comptabiliser les résidus. |
-| MC-04 · Phases 2 à 5 · commencé, lecture des ressources dans sim_content | Décrire, lire, valider, résoudre et réécrire un catalogue typé. Instancier un scénario validé. Renvoyer les diagnostics structurés et le manifeste résolu. | Ajouter une recette ou un équipement compatible au même binaire. Un fichier invalide échoue de façon identique dans l’application et l’éditeur. |
+| MC-02 · Phase 3 · livré, Engine::schedule et cancel | Programmer une échéance unique et renvoyer un jeton révocable. Annuler par jeton, refuser une date clôturée et ignorer une ancienne génération invalidée. | Une opération annulée ne livre rien. Une arrivée replanifiée invalide l’ancienne. |
+| MC-03 · Phase 3 · cycles livrés, besoins nets et pertes à faire | Calculer les besoins nets depuis recettes et stocks libres. Démarrer un cycle validé et consulter son bilan matière, puissance, énergie, pertes et motif d’arrêt. | Assembler puis démonter un produit. Raffiner un lot puis comptabiliser les résidus. |
+| MC-04 · Phases 2 à 5 · commencé, lecture des ressources et recettes dans sim_content | Décrire, lire, valider, résoudre et réécrire un catalogue typé. Instancier un scénario validé. Renvoyer les diagnostics structurés et le manifeste résolu. | Ajouter une recette ou un équipement compatible au même binaire. Un fichier invalide échoue de façon identique dans l’application et l’éditeur. |
 | MC-05 · Phases 4 et 5 | Capturer, restaurer, journaliser les commandes acceptées et rejetées, rejouer et comparer les états à une date. Inclure les extensions versionnées. | Reprendre un assemblage ou un trajet en cours sans doubler une échéance. |
 | MC-06 · Phase 6 | Réserver un transport, partir, livrer, consulter la cargaison. Associer débits et crédits indivisibles à une opération. | Une caisse en route est indisponible. Une vente partielle crédite uniquement la masse acceptée. |
 | MC-07 · Phase 6 | Affecter un agent selon compétence, calendrier et besoins. Enregistrer observation, source, émission, réception et accès. | Une information non reçue reste invisible. Un agent occupé ne prend aucun autre poste exclusif. |

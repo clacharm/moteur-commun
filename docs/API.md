@@ -9,14 +9,25 @@ For explanations and examples, read [USING.md](USING.md).
 ```rust
 pub struct SystemId(pub u64);
 
+pub struct AppointmentId(/* private */);
+
 pub enum Command {
     SetEnabled(SystemId, bool),
+    SetMachine(MachineId, bool),
+    Transfer(Line, InventoryId),
 }
 
 pub enum Event {
     EnabledChanged(SystemId, bool),
     Tick(SystemId),
     ScheduleExhausted(SystemId),
+    Due(AppointmentId),
+    Started(MachineId),
+    Finished(MachineId),
+    Blocked(MachineId, Blocked),
+    MachineChanged(MachineId, bool),
+    Transferred(Sequence),
+    Refused(Sequence, Refusal),
 }
 
 pub const LOCALES: &[&str]
@@ -26,6 +37,7 @@ pub enum Error {
     PastTarget,
     DuplicateSystem,
     UnknownSystem,
+    UnknownMachine,
     TimeOverflow,
     SequenceExhausted,
     Running,
@@ -48,6 +60,17 @@ pub fn set_speed(&mut self, numerator: NonZeroU32, denominator: NonZeroU32)
 pub fn register(&mut self, id: SystemId, period: SimDuration) -> Result<(), Error>
 pub fn enabled(&self, id: SystemId) -> Option<bool>
 pub fn submit(&mut self, at: SimTime, command: Command) -> Result<Sequence, Error>
+pub fn schedule(&mut self, at: SimTime) -> Result<AppointmentId, Error>
+pub fn cancel(&mut self, id: AppointmentId) -> bool
+pub fn stores(&self) -> &Stores
+pub fn stores_mut(&mut self) -> &mut Stores
+pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
+pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> Result<(), Error>
+pub fn machine(&self, id: MachineId) -> Option<Status>
+pub fn set_power_limit(&mut self, limit: Option<Power>)
+pub fn set_energy_budget(&mut self, budget: Option<Energy>)
+pub fn power_used(&self) -> Power
+pub fn energy_used(&self) -> Energy
 pub fn step(&mut self, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
 pub fn drive(
     &mut self,
@@ -124,10 +147,75 @@ pub fn open(
 ) -> Result<(), Refusal>
 pub fn balance(&self, inventory: InventoryId, resource: ResourceId) -> Option<Balance>
 pub fn pending(&self) -> usize
+pub fn check(&self, inputs: &[Line], outputs: &[Line]) -> Result<(), Refusal>
 pub fn reserve(&mut self, inputs: &[Line], outputs: &[Line]) -> Result<ReservationId, Refusal>
 pub fn complete(&mut self, id: ReservationId) -> Result<(), Refusal>
 pub fn release(&mut self, id: ReservationId) -> Result<(), Refusal>
 pub fn transfer(&mut self, from: Line, to: InventoryId) -> Result<(), Refusal>
+```
+
+## `simwright::industry`
+
+```rust
+pub const LOCALES: &[&str]
+
+pub struct Recipe {
+    pub inputs: Vec<(ResourceId, u64)>,
+    pub outputs: Vec<(ResourceId, u64)>,
+    pub duration: SimDuration,
+    pub power: Power,
+}
+
+pub struct MachineId(/* private */);
+
+pub enum Status {
+    Ready,
+    Running {
+        since: SimTime,
+        until: SimTime,
+    },
+    Blocked(Blocked),
+    Done,
+    Stopped,
+}
+
+pub enum Blocked {
+    Stores(Refusal),
+    Power {
+        needed: Power,
+        free: Power,
+    },
+    Energy {
+        needed: Energy,
+        left: Energy,
+    },
+    Overflow,
+}
+
+// impl Blocked
+pub fn key(&self) -> &'static str
+
+pub enum Change {
+    Started(MachineId),
+    Blocked(MachineId, Blocked),
+}
+
+pub struct Factory {
+    // private fields
+}
+
+// impl Factory
+pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
+pub fn set_power_limit(&mut self, limit: Option<Power>)
+pub fn set_energy_budget(&mut self, budget: Option<Energy>)
+pub fn set_enabled(&mut self, id: MachineId, enabled: bool) -> Option<bool>
+pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> bool
+pub fn status(&self, id: MachineId) -> Option<Status>
+pub fn power_used(&self) -> Power
+pub fn energy_used(&self, now: SimTime) -> Energy
+pub fn next_finish(&self) -> Option<SimTime>
+pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<MachineId>
+pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
 ```
 
 ## `simwright::content`
@@ -163,6 +251,7 @@ pub enum Problem {
     Missing,
     Unknown,
     Expected(&'static str),
+    UnknownResource(String),
     Duplicate {
         file: String,
         line: usize,
@@ -176,6 +265,8 @@ pub struct Catalog {
 // impl Catalog
 pub fn load<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, Vec<Diagnostic>>
 pub fn resource_id(&self, key: &str) -> Option<ResourceId>
+pub fn recipe(&self, key: &str) -> Option<&Recipe>
+pub fn recipes(&self) -> impl Iterator<Item = (&str, &Recipe)>
 pub fn resource(&self, id: ResourceId) -> Option<&Resource>
 pub fn resources(&self) -> impl Iterator<Item = &Resource>
 ```
@@ -302,5 +393,6 @@ pub fn schedule(
     id: u64,
     action: T,
 ) -> Option<Sequence>
+pub fn next_date(&self) -> Option<SimTime>
 pub fn pop_due(&mut self, target: SimTime) -> Option<(SimTime, Sequence, T)>
 ```

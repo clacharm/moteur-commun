@@ -121,3 +121,72 @@ fn published_example_loads() {
     let catalog = Catalog::load([("catalog.toml", text)]).unwrap();
     assert!(catalog.resource_id("factory:wood_log").is_some());
 }
+
+const CHAIR: &str = r#"
+schema_version = 1
+
+[[recipes]]
+id = "shop:make_chair"
+duration_seconds = 30
+power_w = 200
+inputs = [{ resource = "shop:wood", quantity = 4 }]
+outputs = [{ resource = "shop:chair", quantity = 1 }]
+
+[[resources]]
+id = "shop:chair"
+unit = "piece"
+"#;
+
+#[test]
+fn a_recipe_finds_resources_of_other_files() {
+    let catalog = Catalog::load([("chair.toml", CHAIR), ("wood.toml", WOOD)]).unwrap();
+    let recipe = catalog.recipe("shop:make_chair").unwrap();
+    assert_eq!(recipe.inputs, [(catalog.resource_id("shop:wood").unwrap(), 4)]);
+    assert_eq!(recipe.outputs, [(catalog.resource_id("shop:chair").unwrap(), 1)]);
+    assert_eq!(recipe.duration.nanos(), 30_000_000_000);
+    assert_eq!(recipe.power.milliwatts(), 200_000);
+    assert_eq!(catalog.recipes().count(), 1);
+    assert_eq!(catalog.recipe("shop:make_table"), None);
+}
+
+#[test]
+fn recipe_errors_are_located() {
+    assert_eq!(
+        errors(CHAIR),
+        ["a.toml:8: recipes[0].inputs[0].resource: no resource is called \"shop:wood\""]
+    );
+    let text = CHAIR
+        .replace("duration_seconds = 30", "duration_seconds = 0")
+        .replace("power_w = 200", "power_w = -1")
+        .replace("quantity = 4", "quantity = 0")
+        .replace("quantity = 1", "count = 1");
+    assert_eq!(
+        errors(&text),
+        [
+            "a.toml:6: recipes[0].duration_seconds: expected a whole number within limits",
+            "a.toml:7: recipes[0].power_w: expected a whole number within limits",
+            "a.toml:8: recipes[0].inputs[0].quantity: expected a whole number within limits",
+            "a.toml:9: recipes[0].outputs[0].count: unknown field",
+            "a.toml:9: recipes[0].outputs[0].quantity: missing field",
+        ]
+    );
+    assert_eq!(
+        errors("schema_version = 1\n[[recipes]]\nid = \"a:b\"\nduration_seconds = 1"),
+        ["a.toml:2: recipes[0].outputs: missing field"]
+    );
+}
+
+#[test]
+fn published_recipe_loads_with_its_resources() {
+    let files = [
+        (
+            "catalog.toml",
+            include_str!("../../../examples/content/catalog.toml"),
+        ),
+        (
+            "cut_wood.toml",
+            include_str!("../../../examples/content/recipes/cut_wood.toml"),
+        ),
+    ];
+    assert!(Catalog::load(files).unwrap().recipe("factory:cut_wood").is_some());
+}

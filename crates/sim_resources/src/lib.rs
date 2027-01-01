@@ -221,13 +221,15 @@ impl Stores {
         self.reservations.len()
     }
 
-    /// Réserve ensemble des entrées et la place des sorties. Les lignes d'un même
-    /// stock s'additionnent. La place libérée par les entrées n'est pas comptée
-    /// pour les sorties : elles sont encore là pendant le travail.
+    /// Vérifie qu'une réservation réussirait, sans rien changer.
     ///
     /// # Errors
-    /// Au premier manque, dans l'ordre des identifiants et entrées d'abord, rien n'est réservé.
-    pub fn reserve(&mut self, inputs: &[Line], outputs: &[Line]) -> Result<ReservationId, Refusal> {
+    /// Le même refus que [`Stores::reserve`].
+    pub fn check(&self, inputs: &[Line], outputs: &[Line]) -> Result<(), Refusal> {
+        self.plan(inputs, outputs).map(drop)
+    }
+
+    fn plan(&self, inputs: &[Line], outputs: &[Line]) -> Result<Reservation, Refusal> {
         let (inputs, outputs) = (group(inputs)?, group(outputs)?);
         if inputs.is_empty() && outputs.is_empty() {
             return Err(Refusal::ZeroAmount);
@@ -238,14 +240,25 @@ impl Stores {
         for (&slot, &amount) in &outputs {
             self.check_room(slot, amount)?;
         }
+        Ok(Reservation { inputs, outputs })
+    }
+
+    /// Réserve ensemble des entrées et la place des sorties. Les lignes d'un même
+    /// stock s'additionnent. La place libérée par les entrées n'est pas comptée
+    /// pour les sorties : elles sont encore là pendant le travail.
+    ///
+    /// # Errors
+    /// Au premier manque, dans l'ordre des identifiants et entrées d'abord, rien n'est réservé.
+    pub fn reserve(&mut self, inputs: &[Line], outputs: &[Line]) -> Result<ReservationId, Refusal> {
+        let job = self.plan(inputs, outputs)?;
         let id = ReservationId(self.next_reservation);
         let next = self.next_reservation.checked_add(1).ok_or(Refusal::Overflow)?;
 
         // Tout est vérifié : plus aucun refus à partir d'ici.
         self.next_reservation = next;
-        self.update(&inputs, |balance, amount| balance.reserved += amount);
-        self.update(&outputs, |balance, amount| balance.promised += amount);
-        self.reservations.insert(id, Reservation { inputs, outputs });
+        self.update(&job.inputs, |balance, amount| balance.reserved += amount);
+        self.update(&job.outputs, |balance, amount| balance.promised += amount);
+        self.reservations.insert(id, job);
         Ok(id)
     }
 

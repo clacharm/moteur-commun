@@ -1,0 +1,8 @@
+# Garder les clés à gauche et les {noms} entre accolades. Traduire le texte à droite.
+schema_version = 1
+locale = "fr"
+
+[messages]
+"industry.blocked.power" = "puissance insuffisante"
+"industry.blocked.energy" = "énergie restante insuffisante pour un cycle entier"
+"industry.blocked.overflow" = "au-delà des limites de la simulation"

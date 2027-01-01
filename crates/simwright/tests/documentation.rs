@@ -6,9 +6,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const CRATES: [&str; 6] = [
+const CRATES: [&str; 7] = [
     "sim_engine",
     "sim_resources",
+    "sim_industry",
     "sim_content",
     "sim_units",
     "sim_localization",

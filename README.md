@@ -4,17 +4,18 @@
 
 A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. Its first name, until January 2027, was *Moteur commun*.
 
-**Status: early prototype, phase 2 of 6.** The engine has a clock, an agenda, periodic systems, stocks and a first content catalogue. Stocks are not driven by the clock yet. Industry, saved games and the command-line program are specified but not written yet. The API will change.
+**Status: early prototype, phase 3 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources and recipes come from files. Saved games and the command-line program are specified but not written yet. The API will change.
 
 ## What works today
 
-The `simwright` library gives access to everything. Behind it, the workspace holds six libraries:
+The `simwright` library gives access to everything. Behind it, the workspace holds seven libraries:
 
 - [`sim_core`](crates/sim_core/src/lib.rs): simulated dates, strictly positive durations and the ordered agenda.
 - [`sim_engine`](crates/sim_engine/src/lib.rs): drives time and exposes commands, queries and events.
 - [`sim_units`](crates/sim_units/src/lib.rs): exact mass, power and energy. Mixing two of them does not compile.
 - [`sim_resources`](crates/sim_resources/src/lib.rs): stocks, reservations and transfers. Each operation succeeds completely or changes nothing.
-- [`sim_content`](crates/sim_content/src/lib.rs): reads resources from TOML files and reports every error with its file and line.
+- [`sim_industry`](crates/sim_industry/src/lib.rs): recipes, machines and the reasons why they stop.
+- [`sim_content`](crates/sim_content/src/lib.rs): reads resources and recipes from TOML files and reports every error with its file and line.
 - [`sim_localization`](crates/sim_localization/src/lib.rs): translated texts, one TOML file per language.
 
 The only direct external dependency is `toml`.
@@ -105,8 +106,8 @@ The engine ships its own texts in English and French. An application adds its fi
 |---|---|---|
 | 1 | Clock, agenda, driver | Done |
 | 2 | Units, resources, first content catalogue | Done |
-| 3 | Recipes and machines | Next |
-| 4 | Saved games | Planned |
+| 3 | Recipes and machines | Done |
+| 4 | Saved games | Next |
 | 5 | Scenarios, command-line program, measurements | Planned |
 | 6 | Logistics, economy, agents, energy and heat, as applications need them | Planned |
 
@@ -117,7 +118,7 @@ They are in French:
 - [Specifications and roadmap](docs/specifications.md)
 - [Rules for applications](docs/architecture-clients.md)
 - [Content and editors](docs/contenus-editeurs.md)
-- [Example content in TOML](examples/content/README.md) (only the resource catalogue is loaded today)
+- [Example content in TOML](examples/content/README.md) (only resources and recipes are loaded today)
 - [Quality requirements](docs/exigences.md)
 
 See also the [changelog](CHANGELOG.md) and [how to contribute](CONTRIBUTING.md).

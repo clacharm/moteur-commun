@@ -17,8 +17,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use sim_core::SimDuration;
+use sim_industry::Recipe;
 use sim_resources::ResourceId;
-use sim_units::Mass;
+use sim_units::{Mass, Power};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
@@ -83,6 +85,8 @@ pub enum Problem {
     Unknown,
     /// Valeur du mauvais type ou hors limites. Contient ce qui est attendu.
     Expected(&'static str),
+    /// Aucune ressource ne porte cette clé.
+    UnknownResource(String),
     /// Clé déjà définie ailleurs.
     Duplicate {
         /// Fichier de la première définition.
@@ -103,6 +107,7 @@ impl fmt::Display for Diagnostic {
             Problem::Missing => f.write_str("missing field"),
             Problem::Unknown => f.write_str("unknown field"),
             Problem::Expected(what) => write!(f, "expected {what}"),
+            Problem::UnknownResource(key) => write!(f, "no resource is called \"{key}\""),
             Problem::Duplicate { file, line } => write!(f, "already defined in {file}:{line}"),
         }
     }
@@ -114,6 +119,7 @@ impl fmt::Display for Diagnostic {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalog {
     resources: Vec<Resource>,
+    recipes: BTreeMap<String, Recipe>,
 }
 
 impl Catalog {
@@ -123,40 +129,46 @@ impl Catalog {
     /// Renvoie toutes les erreurs trouvées, triées par fichier puis par ligne.
     pub fn load<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, Vec<Diagnostic>> {
         let mut problems = Vec::new();
-        let mut found: BTreeMap<String, Vec<(String, usize, Resource)>> = BTreeMap::new();
+        let (mut resources, mut recipes) = (Vec::new(), Vec::new());
         for (file, text) in files {
             let mut reader = Reader {
                 file,
                 text,
                 problems: &mut problems,
             };
-            for (line, resource) in reader.document() {
-                found
-                    .entry(resource.key.clone())
-                    .or_default()
-                    .push((file.to_owned(), line, resource));
-            }
+            reader.document(&mut resources, &mut recipes);
         }
-        let mut resources = Vec::new();
-        for mut definitions in found.into_values() {
-            definitions.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-            let mut definitions = definitions.into_iter();
-            let Some((file, line, resource)) = definitions.next() else {
-                continue;
+        let resources = unique(resources, &mut problems);
+        let mut catalog = Self {
+            resources: resources.into_iter().map(|found| found.value).collect(),
+            recipes: BTreeMap::new(),
+        };
+        for Found { file, key, value, .. } in unique(recipes, &mut problems) {
+            let mut resolve = |amounts: Vec<Amount>| -> Vec<(ResourceId, u64)> {
+                let mut resolved = Vec::new();
+                for amount in amounts {
+                    match catalog.resource_id(&amount.resource) {
+                        Some(id) => resolved.push((id, amount.quantity)),
+                        None => problems.push(Diagnostic {
+                            file: file.clone(),
+                            line: amount.line,
+                            path: amount.path,
+                            problem: Problem::UnknownResource(amount.resource),
+                        }),
+                    }
+                }
+                resolved
             };
-            problems.extend(definitions.map(|(other, at, _)| Diagnostic {
-                file: other,
-                line: at,
-                path: resource.key.clone(),
-                problem: Problem::Duplicate {
-                    file: file.clone(),
-                    line,
-                },
-            }));
-            resources.push(resource);
+            let recipe = Recipe {
+                inputs: resolve(value.inputs),
+                outputs: resolve(value.outputs),
+                duration: value.duration,
+                power: value.power,
+            };
+            catalog.recipes.insert(key, recipe);
         }
         if problems.is_empty() {
-            Ok(Self { resources })
+            Ok(catalog)
         } else {
             problems.sort();
             Err(problems)
@@ -172,6 +184,16 @@ impl Catalog {
         u64::try_from(index).ok().map(ResourceId)
     }
 
+    /// Recette prête pour une machine.
+    pub fn recipe(&self, key: &str) -> Option<&Recipe> {
+        self.recipes.get(key)
+    }
+
+    /// Toutes les recettes, dans l'ordre de leurs clés.
+    pub fn recipes(&self) -> impl Iterator<Item = (&str, &Recipe)> {
+        self.recipes.iter().map(|(key, recipe)| (key.as_str(), recipe))
+    }
+
     /// Définition d'une ressource.
     pub fn resource(&self, id: ResourceId) -> Option<&Resource> {
         self.resources.get(usize::try_from(id.0).ok()?)
@@ -181,6 +203,50 @@ impl Catalog {
     pub fn resources(&self) -> impl Iterator<Item = &Resource> {
         self.resources.iter()
     }
+}
+
+/// Élément lu, avec son fichier et sa ligne.
+struct Found<T> {
+    file: String,
+    line: usize,
+    key: String,
+    value: T,
+}
+
+/// Recette dont les ressources ne sont pas encore cherchées.
+struct Draft {
+    inputs: Vec<Amount>,
+    outputs: Vec<Amount>,
+    duration: SimDuration,
+    power: Power,
+}
+
+struct Amount {
+    line: usize,
+    path: String,
+    resource: String,
+    quantity: u64,
+}
+
+/// Garde la première définition de chaque clé et signale les autres.
+fn unique<T>(mut found: Vec<Found<T>>, problems: &mut Vec<Diagnostic>) -> Vec<Found<T>> {
+    found.sort_by(|a, b| (&a.key, &a.file, a.line).cmp(&(&b.key, &b.file, b.line)));
+    let mut kept: Vec<Found<T>> = Vec::new();
+    for item in found {
+        match kept.last() {
+            Some(first) if first.key == item.key => problems.push(Diagnostic {
+                file: item.file,
+                line: item.line,
+                path: item.key,
+                problem: Problem::Duplicate {
+                    file: first.file.clone(),
+                    line: first.line,
+                },
+            }),
+            _ => kept.push(item),
+        }
+    }
+    kept
 }
 
 struct Reader<'a> {
@@ -210,13 +276,13 @@ impl Reader<'_> {
             .count()
     }
 
-    fn document(&mut self) -> Vec<(usize, Resource)> {
+    fn document(&mut self, resources: &mut Vec<Found<Resource>>, recipes: &mut Vec<Found<Draft>>) {
         let root = match DeTable::parse(self.text) {
             Ok(root) => root,
             Err(error) => {
                 let at = error.span().map_or(0, |span| span.start);
                 self.report(at, "", Problem::Syntax(error.message().to_owned()));
-                return Vec::new();
+                return;
             }
         };
         let root = root.get_ref();
@@ -228,35 +294,128 @@ impl Reader<'_> {
                     "schema_version",
                     Problem::Expected("the supported version, 1"),
                 );
-                return Vec::new();
+                return;
             }
             _ => {}
         }
-        self.only(root, "", &["schema_version", "resources"]);
-        let Some(list) = root.get("resources") else {
+        self.only(root, "", &["schema_version", "resources", "recipes"]);
+        for (at, path, table) in self.tables(root, "", "resources") {
+            if let Some(value) = self.resource(table, at, &path) {
+                resources.push(self.found(at, value.key.clone(), value));
+            }
+        }
+        for (at, path, table) in self.tables(root, "", "recipes") {
+            if let Some((key, value)) = self.recipe(table, at, &path) {
+                recipes.push(self.found(at, key, value));
+            }
+        }
+    }
+
+    fn found<T>(&self, at: usize, key: String, value: T) -> Found<T> {
+        Found {
+            file: self.file.to_owned(),
+            line: self.line(at),
+            key,
+            value,
+        }
+    }
+
+    /// Tables d'une liste facultative, avec leur position et leur chemin.
+    fn tables<'t, 'i>(
+        &mut self,
+        parent: &'t DeTable<'i>,
+        path: &str,
+        name: &str,
+    ) -> Vec<(usize, String, &'t DeTable<'i>)> {
+        let path = join(path, name);
+        let Some(list) = parent.get(name) else {
             return Vec::new();
         };
         let DeValue::Array(items) = list.get_ref() else {
-            self.report(
-                list.span().start,
-                "resources",
-                Problem::Expected("a list of tables"),
-            );
+            self.report(list.span().start, &path, Problem::Expected("a list of tables"));
             return Vec::new();
         };
-        let mut resources = Vec::new();
+        let mut tables = Vec::new();
         for (index, item) in items.iter().enumerate() {
-            let path = format!("resources[{index}]");
-            let at = item.span().start;
-            let DeValue::Table(table) = item.get_ref() else {
-                self.report(at, &path, Problem::Expected("a table"));
-                continue;
-            };
-            if let Some(resource) = self.resource(table, at, &path) {
-                resources.push((self.line(at), resource));
+            let (at, path) = (item.span().start, format!("{path}[{index}]"));
+            match item.get_ref() {
+                DeValue::Table(table) => tables.push((at, path, table)),
+                _ => self.report(at, &path, Problem::Expected("a table")),
             }
         }
-        resources
+        tables
+    }
+
+    fn recipe(&mut self, table: &DeTable<'_>, at: usize, path: &str) -> Option<(String, Draft)> {
+        self.only(
+            table,
+            path,
+            &["id", "duration_seconds", "power_w", "inputs", "outputs"],
+        );
+        let key = self.text(table, at, path, "id", is_key, "a key such as \"workshop:plank\"");
+        let duration = self.number(table, at, path, "duration_seconds", SimDuration::from_secs);
+        let power = match table.get("power_w") {
+            None => Some(Power::default()),
+            Some(_) => self.number(table, at, path, "power_w", Power::from_watts),
+        };
+        let inputs = self.amounts(table, path, "inputs");
+        let outputs = self.amounts(table, path, "outputs");
+        if !table.contains_key("inputs") && !table.contains_key("outputs") {
+            self.report(at, &join(path, "outputs"), Problem::Missing);
+        }
+        let draft = Draft {
+            inputs,
+            outputs,
+            duration: duration?,
+            power: power?,
+        };
+        Some((key?, draft))
+    }
+
+    fn amounts(&mut self, table: &DeTable<'_>, path: &str, name: &str) -> Vec<Amount> {
+        let mut amounts = Vec::new();
+        for (at, path, item) in self.tables(table, path, name) {
+            self.only(item, &path, &["resource", "quantity"]);
+            let resource = self.text(
+                item,
+                at,
+                &path,
+                "resource",
+                is_key,
+                "a key such as \"workshop:plank\"",
+            );
+            let quantity = self.number(item, at, &path, "quantity", |value| (value > 0).then_some(value));
+            if let (Some(resource), Some(quantity)) = (resource, quantity) {
+                amounts.push(Amount {
+                    line: self.line(at),
+                    path: join(&path, "resource"),
+                    resource,
+                    quantity,
+                });
+            }
+        }
+        amounts
+    }
+
+    /// Nombre entier obligatoire, accepté par une conversion.
+    fn number<T>(
+        &mut self,
+        table: &DeTable<'_>,
+        at: usize,
+        path: &str,
+        name: &str,
+        convert: impl Fn(u64) -> Option<T>,
+    ) -> Option<T> {
+        let value = self.field(table, at, path, name)?;
+        let number = integer(value).and_then(convert);
+        if number.is_none() {
+            self.report(
+                value.span().start,
+                &join(path, name),
+                Problem::Expected("a whole number within limits"),
+            );
+        }
+        number
     }
 
     fn resource(&mut self, table: &DeTable<'_>, at: usize, path: &str) -> Option<Resource> {

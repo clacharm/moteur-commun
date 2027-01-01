@@ -1,0 +1,336 @@
+//! Tableau de réception du premier atelier : deux bois donnent un produit en 10 s à 1 000 W.
+#![allow(clippy::unwrap_used)]
+
+use sim_engine::{Command, Engine, Error, Event, SimDuration, SimTime};
+use sim_industry::{Blocked, LOCALES, MachineId, Recipe, Status};
+use sim_localization::Translations;
+use sim_resources::{Balance, InventoryId, Line, Refusal, ResourceId};
+use sim_units::{Energy, Power};
+
+const SECOND: u64 = 1_000_000_000;
+const WOOD: ResourceId = ResourceId(1);
+const PRODUCT: ResourceId = ResourceId(2);
+
+struct Shop {
+    engine: Engine,
+    yard: InventoryId,
+    shelf: InventoryId,
+    machines: Vec<MachineId>,
+    log: Vec<(u64, Event)>,
+}
+
+impl Shop {
+    fn new(wood: u64, room: u64, machines: usize) -> Self {
+        let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+        let stores = engine.stores_mut();
+        let (yard, shelf) = (stores.add_inventory().unwrap(), stores.add_inventory().unwrap());
+        stores.open(yard, WOOD, 1_000, wood).unwrap();
+        stores.open(shelf, PRODUCT, room, 0).unwrap();
+        let recipe = Recipe {
+            inputs: vec![(WOOD, 2)],
+            outputs: vec![(PRODUCT, 1)],
+            duration: SimDuration::from_secs(10).unwrap(),
+            power: Power::from_watts(1_000).unwrap(),
+        };
+        let machines = (0..machines)
+            .map(|_| engine.add_machine(recipe.clone(), yard, shelf))
+            .collect();
+        Self {
+            engine,
+            yard,
+            shelf,
+            machines,
+            log: Vec::new(),
+        }
+    }
+
+    fn run(&mut self, seconds: u64) {
+        let log = &mut self.log;
+        self.engine
+            .run_until(SimTime(seconds * SECOND), |at, event| {
+                log.push((at.0 / SECOND, event));
+            })
+            .unwrap();
+    }
+
+    fn wood(&self) -> Balance {
+        self.engine.stores().balance(self.yard, WOOD).unwrap()
+    }
+
+    fn products(&self) -> u64 {
+        self.engine.stores().balance(self.shelf, PRODUCT).unwrap().total
+    }
+
+    fn blocked(&self) -> Blocked {
+        match self.engine.machine(self.machines[0]) {
+            Some(Status::Blocked(cause)) => cause,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn count(&self, wanted: impl Fn(&Event) -> bool) -> usize {
+        self.log.iter().filter(|(_, event)| wanted(event)).count()
+    }
+}
+
+#[test]
+fn balances_hold_at_every_second() {
+    let mut shop = Shop::new(100, 50, 1);
+    for second in 0..=500 {
+        shop.run(second);
+        let done = second / 10;
+        assert_eq!(shop.products(), done, "{second} s");
+        assert_eq!(shop.wood().total, 100 - 2 * done);
+        assert_eq!(shop.wood().reserved, if second < 500 { 2 } else { 0 });
+        assert_eq!(shop.engine.energy_used(), Energy::from_joules(1_000 * second));
+    }
+    assert!(matches!(
+        shop.blocked(),
+        Blocked::Stores(Refusal::NotEnoughStock { free: 0, .. })
+    ));
+    shop.run(600);
+    assert_eq!(shop.engine.energy_used(), Energy::from_joules(500_000));
+    assert_eq!(shop.count(|event| matches!(event, Event::Blocked(..))), 1);
+
+    let mut direct = Shop::new(100, 50, 1);
+    direct.run(600);
+    assert_eq!(direct.log, shop.log);
+}
+
+#[test]
+fn each_shortage_is_named_and_reserves_nothing() {
+    let mut weak = Shop::new(100, 50, 1);
+    weak.engine.set_power_limit(Some(Power::from_milliwatts(999_999)));
+    let mut poor = Shop::new(1, 50, 1);
+    let mut full = Shop::new(100, 1, 1);
+    for shop in [&mut weak, &mut poor, &mut full] {
+        shop.run(100);
+    }
+    assert!(matches!(weak.blocked(), Blocked::Power { .. }));
+    assert_eq!((weak.wood().reserved, weak.products()), (0, 0));
+    assert!(matches!(
+        poor.blocked(),
+        Blocked::Stores(Refusal::NotEnoughStock { .. })
+    ));
+    assert_eq!(poor.wood().reserved, 0);
+    assert!(matches!(
+        full.blocked(),
+        Blocked::Stores(Refusal::NotEnoughRoom { .. })
+    ));
+    assert_eq!((full.wood().free(), full.products()), (98, 1));
+
+    let texts = Translations::new("en", LOCALES.iter().chain(sim_resources::LOCALES).copied()).unwrap();
+    assert_eq!(texts.problems(), []);
+    for cause in [weak.blocked(), poor.blocked(), full.blocked(), Blocked::Overflow] {
+        assert_ne!(texts.text("fr", cause.key(), &[]), cause.key());
+    }
+}
+
+#[test]
+fn a_cycle_starts_only_with_its_full_energy() {
+    let mut shop = Shop::new(100, 50, 1);
+    shop.engine.set_energy_budget(Some(Energy::from_joules(15_000)));
+    shop.run(100);
+    assert_eq!(shop.products(), 1);
+    assert_eq!(shop.engine.energy_used(), Energy::from_joules(10_000));
+    assert_eq!(
+        shop.blocked(),
+        Blocked::Energy {
+            needed: Energy::from_joules(10_000),
+            left: Energy::from_joules(5_000)
+        }
+    );
+    shop.engine.set_energy_budget(None);
+    shop.run(110);
+    assert_eq!(shop.products(), 2);
+}
+
+#[test]
+fn machines_share_in_creation_order() {
+    let mut scarce = Shop::new(2, 2, 2);
+    scarce.run(10);
+    assert_eq!(scarce.products(), 1);
+    assert_eq!(scarce.log[0], (0, Event::Started(scarce.machines[0])));
+    assert!(matches!(scarce.log[1], (0, Event::Blocked(id, _)) if id == scarce.machines[1]));
+
+    let mut enough = Shop::new(4, 2, 2);
+    enough.engine.set_power_limit(Power::from_watts(2_000));
+    enough.run(5);
+    assert_eq!(enough.engine.power_used(), Power::from_watts(2_000).unwrap());
+    enough.run(10);
+    let [first, second] = enough.machines[..] else {
+        panic!()
+    };
+    assert_eq!(
+        enough.log[2..4],
+        [(10, Event::Finished(first)), (10, Event::Finished(second))]
+    );
+    let seen = enough.log.len();
+    enough.run(10);
+    assert_eq!(enough.log.len(), seen);
+}
+
+#[test]
+fn pause_step_and_resume_change_nothing() {
+    let mut witness = Shop::new(100, 50, 1);
+    witness.run(500);
+    let mut shop = Shop::new(100, 50, 1);
+    shop.run(155);
+    shop.engine.pause();
+    shop.run(400);
+    assert_eq!(shop.engine.now(), SimTime(155 * SECOND));
+    shop.engine.step(|_, _| {}).unwrap();
+    assert_eq!(shop.engine.now(), SimTime(156 * SECOND));
+    shop.engine.resume();
+    shop.run(500);
+    assert_eq!(shop.log, witness.log);
+}
+
+#[test]
+fn stopping_lets_the_cycle_end() {
+    let mut shop = Shop::new(100, 50, 1);
+    let machine = shop.machines[0];
+    for (second, enabled) in [(15, false), (35, true)] {
+        shop.engine
+            .submit(SimTime(second * SECOND), Command::SetMachine(machine, enabled))
+            .unwrap();
+    }
+    shop.run(16);
+    assert!(matches!(
+        shop.engine.machine(machine),
+        Some(Status::Running { .. })
+    ));
+    shop.run(30);
+    assert_eq!(
+        (shop.products(), shop.engine.machine(machine)),
+        (2, Some(Status::Stopped))
+    );
+    shop.run(45);
+    assert_eq!(shop.products(), 3);
+    let mut other = Shop::new(1, 1, 3);
+    assert_eq!(
+        shop.engine.submit(
+            SimTime(50 * SECOND),
+            Command::SetMachine(other.machines.remove(2), true)
+        ),
+        Err(Error::UnknownMachine)
+    );
+}
+
+#[test]
+fn an_order_stops_after_its_cycles() {
+    let mut shop = Shop::new(100, 50, 1);
+    let machine = shop.machines[0];
+    shop.engine.set_cycles(machine, Some(3)).unwrap();
+    shop.run(200);
+    assert_eq!(
+        (shop.products(), shop.engine.machine(machine)),
+        (3, Some(Status::Done))
+    );
+    assert_eq!(shop.wood().free(), 94);
+    shop.engine.set_cycles(machine, Some(1)).unwrap();
+    shop.run(300);
+    assert_eq!(shop.products(), 4);
+    shop.engine.set_cycles(machine, None).unwrap();
+    shop.run(350);
+    assert_eq!(shop.products(), 9);
+    let stranger = Shop::new(1, 1, 3).machines[2];
+    assert_eq!(shop.engine.set_cycles(stranger, None), Err(Error::UnknownMachine));
+}
+
+/// Un outil unique : il est pris au début et rendu à la fin.
+#[test]
+fn two_recipes_share_one_tool() {
+    let (tool, body, shaft) = (ResourceId(1), ResourceId(2), ResourceId(3));
+    let mut engine = Engine::new(SimDuration::from_secs(60).unwrap());
+    let stores = engine.stores_mut();
+    let place = stores.add_inventory().unwrap();
+    stores.open(place, tool, 2, 1).unwrap();
+    stores.open(place, body, 1, 0).unwrap();
+    stores.open(place, shaft, 1, 0).unwrap();
+    for (product, minutes) in [(body, 20), (shaft, 10)] {
+        let recipe = Recipe {
+            inputs: vec![(tool, 1)],
+            outputs: vec![(tool, 1), (product, 1)],
+            duration: SimDuration::from_secs(minutes * 60).unwrap(),
+            power: Power::default(),
+        };
+        let machine = engine.add_machine(recipe, place, place);
+        engine.set_cycles(machine, Some(1)).unwrap();
+    }
+    let mut ends = Vec::new();
+    engine
+        .run_until(SimTime(3_600 * SECOND), |at, event| {
+            if matches!(event, Event::Finished(_)) {
+                ends.push(at.0 / SECOND / 60);
+            }
+        })
+        .unwrap();
+    assert_eq!(ends, [20, 30]);
+    assert_eq!(engine.stores().balance(place, tool).unwrap().free(), 1);
+}
+
+#[test]
+fn a_delivery_wakes_a_blocked_machine() {
+    let mut shop = Shop::new(0, 50, 1);
+    let stores = shop.engine.stores_mut();
+    let truck = stores.add_inventory().unwrap();
+    stores.open(truck, WOOD, 10, 2).unwrap();
+    let load = Line::new(truck, WOOD, 2);
+    let first = shop
+        .engine
+        .submit(SimTime(7 * SECOND), Command::Transfer(load, shop.yard))
+        .unwrap();
+    let second = shop
+        .engine
+        .submit(SimTime(8 * SECOND), Command::Transfer(load, shop.yard))
+        .unwrap();
+    shop.run(17);
+    let machine = shop.machines[0];
+    assert!(matches!(shop.log[0], (0, Event::Blocked(..))));
+    assert_eq!(
+        shop.log[1..3],
+        [(7, Event::Transferred(first)), (7, Event::Started(machine))]
+    );
+    assert!(matches!(shop.log[3], (8, Event::Refused(id, Refusal::NotEnoughStock { .. })) if id == second));
+    assert_eq!(shop.log[4], (17, Event::Finished(machine)));
+}
+
+#[test]
+fn every_language_file_is_listed() {
+    let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../sim_industry/locales")).unwrap();
+    assert_eq!(files.count(), LOCALES.len());
+}
+
+#[test]
+fn appointments_happen_once_or_never() {
+    let mut shop = Shop::new(0, 1, 0);
+    let engine = &mut shop.engine;
+    let (moved, kept) = (
+        engine.schedule(SimTime(10 * SECOND)).unwrap(),
+        engine.schedule(SimTime(12 * SECOND)).unwrap(),
+    );
+    assert!(engine.cancel(moved));
+    assert!(!engine.cancel(moved));
+    shop.run(20);
+    assert_eq!(shop.log, [(12, Event::Due(kept))]);
+    assert!(!shop.engine.cancel(kept));
+    assert_eq!(shop.engine.schedule(SimTime(20 * SECOND)), Err(Error::ClosedTime));
+}
+
+#[test]
+fn a_cycle_beyond_the_horizon_does_not_start() {
+    let mut shop = Shop::new(100, 50, 1);
+    shop.engine.stores_mut();
+    shop.engine
+        .submit(SimTime(5 * SECOND), Command::SetMachine(shop.machines[0], false))
+        .unwrap();
+    shop.run(20);
+    shop.engine.run_until(SimTime(u64::MAX - 1), |_, _| {}).unwrap();
+    shop.engine
+        .submit(SimTime(u64::MAX), Command::SetMachine(shop.machines[0], true))
+        .unwrap();
+    shop.engine.run_until(SimTime(u64::MAX), |_, _| {}).unwrap();
+    assert_eq!(shop.blocked(), Blocked::Overflow);
+    assert_eq!(shop.wood().reserved, 0);
+}

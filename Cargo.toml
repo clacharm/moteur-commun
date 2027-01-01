@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/simwright", "crates/sim_content", "crates/sim_core", "crates/sim_engine", "crates/sim_localization", "crates/sim_resources", "crates/sim_units"]
+members = ["crates/simwright", "crates/sim_content", "crates/sim_core", "crates/sim_engine", "crates/sim_industry", "crates/sim_localization", "crates/sim_resources", "crates/sim_units"]
 resolver = "3"
 
 [workspace.package]
@@ -13,6 +13,7 @@ publish = false
 sim_content = { path = "crates/sim_content" }
 sim_core = { path = "crates/sim_core" }
 sim_engine = { path = "crates/sim_engine" }
+sim_industry = { path = "crates/sim_industry" }
 sim_localization = { path = "crates/sim_localization" }
 sim_resources = { path = "crates/sim_resources" }
 sim_units = { path = "crates/sim_units" }
