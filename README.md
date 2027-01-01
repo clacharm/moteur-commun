@@ -4,11 +4,11 @@
 
 A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. Its first name, until January 2027, was *Moteur commun*.
 
-**Status: early prototype, phase 4 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources and recipes come from files. A simulation can be saved and resumed exactly. The command-line program is specified but not written yet. The API will change.
+**Status: early prototype, phase 4 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources, recipes and scenarios come from files. A simulation can be saved and resumed exactly. The command-line program is specified but not written yet. The API will change.
 
 ## What works today
 
-The `simwright` library gives access to everything. Behind it, the workspace holds eight libraries:
+The `simwright` library gives access to everything. Behind it, the workspace holds nine libraries:
 
 - [`sim_core`](crates/sim_core/src/lib.rs): simulated dates, strictly positive durations and the ordered agenda.
 - [`sim_engine`](crates/sim_engine/src/lib.rs): drives time and exposes commands, queries and events.
@@ -16,6 +16,7 @@ The `simwright` library gives access to everything. Behind it, the workspace hol
 - [`sim_resources`](crates/sim_resources/src/lib.rs): stocks, reservations and transfers. Each operation succeeds completely or changes nothing.
 - [`sim_industry`](crates/sim_industry/src/lib.rs): recipes, machines and the reasons why they stop.
 - [`sim_content`](crates/sim_content/src/lib.rs): reads resources and recipes from TOML files and reports every error with its file and line.
+- [`sim_scenario`](crates/sim_scenario/src/lib.rs): reads the start of a simulation from a TOML file: stocks, machines and dated commands. See the [reference workshop](examples/workshop/scenario.toml).
 - [`sim_persistence`](crates/sim_persistence/src/lib.rs): saves a simulation to a TOML text and resumes it exactly. Damaged files are refused.
 - [`sim_localization`](crates/sim_localization/src/lib.rs): translated texts, one TOML file per language.
 
@@ -109,7 +110,7 @@ The engine ships its own texts in English and French. An application adds its fi
 | 2 | Units, resources, first content catalogue | Done |
 | 3 | Recipes and machines | Done |
 | 4 | Saved games | Done |
-| 5 | Scenarios, command-line program, measurements | Next |
+| 5 | Scenarios, command-line program, measurements | Scenarios done |
 | 6 | Logistics, economy, agents, energy and heat, as applications need them | Planned |
 
 ## Design documents
@@ -119,7 +120,7 @@ They are in French:
 - [Specifications and roadmap](docs/specifications.md)
 - [Rules for applications](docs/architecture-clients.md)
 - [Content and editors](docs/contenus-editeurs.md)
-- [Example content in TOML](examples/content/README.md) (only resources and recipes are loaded today)
+- [Example content in TOML](examples/content/README.md) (a model for later; only resources and recipes are loaded from it today)
 - [Quality requirements](docs/exigences.md)
 
 See also the [changelog](CHANGELOG.md) and [how to contribute](CONTRIBUTING.md).

@@ -2,7 +2,8 @@
 
 Complément aux [directives pour les applications](architecture-clients.md). Architecture cible
 à valider. Existent à ce stade : sim_core, sim_engine, sim_units,
-sim_resources, sim_industry, sim_localization et un sim_content limité aux ressources et aux recettes.
+sim_resources, sim_industry, sim_localization, sim_persistence, un sim_content limité aux ressources et aux recettes, et un
+sim_scenario limité aux stocks, aux machines et aux commandes de départ.
 
 ## Répartition des sept responsabilités
 

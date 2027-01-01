@@ -2,7 +2,8 @@
 
 Ces fichiers illustrent le [contrat des éditeurs](../../docs/contenus-editeurs.md).
 Le format v1 est proposé. sim_content lit aujourd’hui les ressources et la recette.
-Les autres fichiers et l’exécution du scénario sont prévus aux phases suivantes.
+Les autres fichiers sont prévus aux phases suivantes. Un scénario déjà utilisable se
+trouve dans [l’atelier de référence](../workshop/scenario.toml) : celui d’ici a des champs en avance.
 
 | Document | Schéma à éprouver |
 |---|---|

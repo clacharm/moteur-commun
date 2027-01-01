@@ -1,0 +1,17 @@
+# The reference workshop: two pieces of wood make one product in 10 s at 1,000 W.
+schema_version = 1
+
+[[resources]]
+id = "workshop:wood"
+unit = "piece"
+
+[[resources]]
+id = "workshop:product"
+unit = "piece"
+
+[[recipes]]
+id = "workshop:make_product"
+duration_seconds = 10
+power_w = 1000
+inputs = [{ resource = "workshop:wood", quantity = 2 }]
+outputs = [{ resource = "workshop:product", quantity = 1 }]

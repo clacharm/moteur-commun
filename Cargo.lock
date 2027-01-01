@@ -151,6 +151,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim_scenario"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sim_content",
+ "sim_engine",
+ "sim_industry",
+ "sim_resources",
+ "sim_units",
+ "toml",
+]
+
+[[package]]
 name = "sim_units"
 version = "0.1.0"
 dependencies = [
@@ -168,6 +181,7 @@ dependencies = [
  "sim_localization",
  "sim_persistence",
  "sim_resources",
+ "sim_scenario",
  "sim_units",
 ]
 

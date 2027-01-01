@@ -1,0 +1,18 @@
+# The start of a simulation. Load it with the resources and recipes of content.toml.
+schema_version = 1
+id = "workshop:reference"
+power_limit_w = 1000
+
+[[inventories]]
+id = "workshop:yard"
+stocks = [{ resource = "workshop:wood", capacity = 1000, quantity = 100 }]
+
+[[inventories]]
+id = "workshop:shelf"
+stocks = [{ resource = "workshop:product", capacity = 50 }]
+
+[[machines]]
+id = "workshop:saw"
+recipe = "workshop:make_product"
+from = "workshop:yard"
+to = "workshop:shelf"

@@ -228,6 +228,8 @@ pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
 ## `simwright::content`
 
 ```rust
+pub mod reader;
+
 pub const SCHEMA_VERSION: u64
 
 pub enum Measure {
@@ -259,6 +261,7 @@ pub enum Problem {
     Unknown,
     Expected(&'static str),
     UnknownResource(String),
+    NotFound(String),
     Duplicate {
         file: String,
         line: usize,
@@ -276,6 +279,24 @@ pub fn recipe(&self, key: &str) -> Option<&Recipe>
 pub fn recipes(&self) -> impl Iterator<Item = (&str, &Recipe)>
 pub fn resource(&self, id: ResourceId) -> Option<&Resource>
 pub fn resources(&self) -> impl Iterator<Item = &Resource>
+```
+
+## `simwright::scenario`
+
+```rust
+pub struct Names {
+    pub inventories: BTreeMap<String, InventoryId>,
+    pub machines: BTreeMap<String, MachineId>,
+}
+
+pub struct Scenario {
+    pub key: String,
+    pub engine: Engine,
+    pub names: Names,
+}
+
+// impl Scenario
+pub fn load(file: &str, text: &str, catalog: &Catalog) -> Result<Self, Vec<Diagnostic>>
 ```
 
 ## `simwright::persistence`

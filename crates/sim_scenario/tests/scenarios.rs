@@ -1,0 +1,224 @@
+//! Un scénario écrit dans un fichier donne le même monde qu'un scénario écrit en Rust.
+#![allow(clippy::unwrap_used)]
+
+use sim_content::Catalog;
+use sim_engine::{Engine, Event, SimDuration, SimTime};
+use sim_industry::{Blocked, Status};
+use sim_resources::Refusal;
+use sim_scenario::Scenario;
+use sim_units::{Energy, Power};
+
+const SECOND: u64 = 1_000_000_000;
+const CONTENT: &str = include_str!("../../../examples/workshop/content.toml");
+const REFERENCE: &str = include_str!("../../../examples/workshop/scenario.toml");
+
+fn catalog(content: &str) -> Catalog {
+    Catalog::load([("content.toml", content)]).unwrap()
+}
+
+fn load(text: &str) -> Scenario {
+    Scenario::load("s.toml", text, &catalog(CONTENT)).unwrap()
+}
+
+fn errors(text: &str) -> Vec<String> {
+    let found = Scenario::load("s.toml", text, &catalog(CONTENT)).unwrap_err();
+    found.iter().map(ToString::to_string).collect()
+}
+
+fn run(engine: &mut Engine, seconds: u64) -> Vec<(u64, Event)> {
+    let mut log = Vec::new();
+    engine
+        .run_until(SimTime(seconds * SECOND), |at, event| {
+            log.push((at.0 / SECOND, event));
+        })
+        .unwrap();
+    log
+}
+
+#[test]
+fn the_reference_file_equals_the_world_built_by_hand() {
+    let catalog = catalog(CONTENT);
+    let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+    let stores = engine.stores_mut();
+    let (yard, shelf) = (stores.add_inventory().unwrap(), stores.add_inventory().unwrap());
+    let wood = catalog.resource_id("workshop:wood").unwrap();
+    let product = catalog.resource_id("workshop:product").unwrap();
+    stores.open(yard, wood, 1_000, 100).unwrap();
+    stores.open(shelf, product, 50, 0).unwrap();
+    engine.set_power_limit(Power::from_watts(1_000));
+    let recipe = catalog.recipe("workshop:make_product").unwrap().clone();
+    let saw = engine.add_machine(recipe, yard, shelf);
+
+    let mut scenario = load(REFERENCE);
+    assert_eq!(scenario.key, "workshop:reference");
+    assert_eq!(scenario.engine, engine);
+    assert_eq!(scenario.names.inventories["workshop:yard"], yard);
+    assert_eq!(scenario.names.inventories["workshop:shelf"], shelf);
+    assert_eq!(scenario.names.machines["workshop:saw"], saw);
+
+    for (seconds, wood_left, products) in [(155, 70, 15), (300, 40, 30), (500, 0, 50)] {
+        run(&mut scenario.engine, seconds);
+        let total = |place, resource| scenario.engine.stores().balance(place, resource).unwrap().total;
+        assert_eq!((total(yard, wood), total(shelf, product)), (wood_left, products));
+        assert_eq!(
+            scenario.engine.energy_used(),
+            Energy::from_joules(seconds * 1_000)
+        );
+    }
+    assert!(matches!(
+        scenario.engine.machine(saw),
+        Some(Status::Blocked(Blocked::Stores(Refusal::NotEnoughStock { .. })))
+    ));
+}
+
+#[test]
+fn a_recipe_changes_without_compiling() {
+    let faster = CONTENT.replace("duration_seconds = 10", "duration_seconds = 5");
+    let mut scenario = Scenario::load("s.toml", REFERENCE, &catalog(&faster)).unwrap();
+    let ends = run(&mut scenario.engine, 20)
+        .iter()
+        .filter(|(_, event)| matches!(event, Event::Finished(_)))
+        .count();
+    assert_eq!(ends, 4);
+}
+
+const COMMANDS: &str = r#"
+[[commands]]
+at_seconds = 15
+stop = "workshop:saw"
+
+[[commands]]
+at_seconds = 20
+transfer = { resource = "workshop:product", quantity = 2, from = "workshop:shelf", to = "workshop:truck" }
+
+[[commands]]
+at_seconds = 40
+start = "workshop:saw"
+
+[[inventories]]
+id = "workshop:truck"
+stocks = [{ resource = "workshop:product", capacity = 5 }]
+"#;
+
+#[test]
+fn commands_run_at_their_date() {
+    let mut scenario = load(&(REFERENCE.to_owned() + COMMANDS));
+    let saw = scenario.names.machines["workshop:saw"];
+    let log = run(&mut scenario.engine, 50);
+    let has = |at, wanted| log.contains(&(at, wanted));
+    assert!(has(15, Event::MachineChanged(saw, false)));
+    assert!(has(20, Event::Finished(saw)));
+    assert!(
+        log.iter()
+            .any(|(at, event)| *at == 20 && matches!(event, Event::Transferred(_)))
+    );
+    assert!(has(40, Event::Started(saw)));
+    assert!(!has(20, Event::Started(saw)));
+}
+
+#[test]
+fn limits_and_cycles_are_optional() {
+    let text = REFERENCE.replace(
+        "power_limit_w = 1000",
+        "step_seconds = 5\nenergy_budget_j = 25_000",
+    ) + "cycles = 3\n";
+    let mut scenario = load(&text);
+    let saw = scenario.names.machines["workshop:saw"];
+    run(&mut scenario.engine, 100);
+    assert!(matches!(
+        scenario.engine.machine(saw),
+        Some(Status::Blocked(Blocked::Energy { .. }))
+    ));
+    scenario.engine.pause();
+    scenario.engine.step(|_, _| {}).unwrap();
+    assert_eq!(scenario.engine.now(), SimTime(105 * SECOND));
+
+    let mut ordered = load(&(REFERENCE.to_owned() + "cycles = 3\n"));
+    run(&mut ordered.engine, 100);
+    assert_eq!(ordered.engine.machine(saw), Some(Status::Done));
+}
+
+#[test]
+fn every_error_is_reported_with_its_line() {
+    let text = r#"schema_version = 1
+id = "Reference"
+power_limit_w = -1
+colour = 1
+[[inventories]]
+id = "a:yard"
+stocks = [
+    { resource = "workshop:wood", capacity = 1, quantity = 2 },
+    { resource = "workshop:product", capacity = 1 },
+    { resource = "workshop:product", capacity = 1 },
+    { resource = "workshop:iron", capacity = 1 },
+    { resource = "workshop:wood" },
+]
+[[inventories]]
+id = "a:yard"
+[[inventories]]
+id = "a:empty"
+[[machines]]
+id = "a:saw"
+recipe = "workshop:dance"
+from = "a:yard"
+to = "a:moon"
+[[machines]]
+id = "a:press"
+recipe = "workshop:make_product"
+from = "a:empty"
+to = "a:yard"
+[[commands]]
+at_seconds = 0
+stop = "a:saw"
+[[commands]]
+at_seconds = 1
+stop = "a:robot"
+[[commands]]
+at_seconds = 1
+start = "a:press"
+stop = "a:press"
+[[commands]]
+at_seconds = 1
+transfer = 3
+[[commands]]
+at_seconds = 1
+transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:yard" }
+"#;
+    assert_eq!(
+        errors(text),
+        [
+            "s.toml:2: id: expected a key such as \"workshop:plank\"",
+            "s.toml:3: power_limit_w: expected a whole number within limits",
+            "s.toml:4: colour: unknown field",
+            "s.toml:8: inventories[0].stocks[0].quantity: expected a quantity within the capacity",
+            "s.toml:10: inventories[0].stocks[2].resource: expected a resource not yet listed in this inventory",
+            "s.toml:11: inventories[0].stocks[3].resource: no resource is called \"workshop:iron\"",
+            "s.toml:12: inventories[0].stocks[4].capacity: missing field",
+            "s.toml:15: inventories[1].id: already defined in s.toml:5",
+            "s.toml:20: machines[0].recipe: nothing of this kind is called \"workshop:dance\"",
+            "s.toml:22: machines[0].to: nothing of this kind is called \"a:moon\"",
+            "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
+            "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
+            "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
+            "s.toml:34: commands[2]: expected exactly one of start, stop and transfer",
+            "s.toml:40: commands[3].transfer: expected a table",
+            "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
+            "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
+        ]
+    );
+}
+
+#[test]
+fn another_version_or_a_broken_file_is_refused() {
+    assert_eq!(
+        errors("schema_version = 2\nfuture = 1"),
+        ["s.toml:1: schema_version: expected the supported version, 1"]
+    );
+    assert!(errors("id = ")[0].starts_with("s.toml:1: invalid TOML"));
+    // Un contenu n'est pas un scénario.
+    assert!(
+        errors(CONTENT)
+            .iter()
+            .any(|error| error.ends_with("id: missing field"))
+    );
+}
