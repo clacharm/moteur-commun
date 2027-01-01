@@ -57,7 +57,7 @@ UPDATE_API=1 cargo test -p simwright --test documentation
 
 You do not need to know Rust to translate the texts.
 
-The engine has two folders of texts: `crates/sim_engine/locales` and `crates/sim_resources/locales`. In each of them:
+The engine has three folders of texts: `crates/sim_engine/locales`, `crates/sim_resources/locales` and `crates/sim_industry/locales`. In each of them:
 
 1. Copy `en.toml` to a file named after your language, such as `de.toml` or `es.toml`.
 2. Set `locale` to the same code and translate the text on the right. Keep the keys, and keep the names in braces, such as `{count}`; you may move them.
