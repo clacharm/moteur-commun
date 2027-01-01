@@ -335,6 +335,70 @@ pub fn resource(&self, id: ResourceId) -> Option<&Resource>
 pub fn resources(&self) -> impl Iterator<Item = &Resource>
 ```
 
+### `simwright::content::reader`
+
+```rust
+pub struct Reader<'a> {
+    // private fields
+}
+
+// impl<'a> Reader<'a>
+pub fn new(file: &'a str, text: &'a str, problems: &'a mut Vec<Diagnostic>) -> Self
+pub fn file(&self) -> &str
+pub fn root(&mut self) -> Option<DeTable<'a>>
+pub fn report(&mut self, at: usize, path: &str, problem: Problem)
+pub fn line(&self, at: usize) -> usize
+pub fn tables<'t, 'i>(
+    &mut self,
+    parent: &'t DeTable<'i>,
+    path: &str,
+    name: &str,
+) -> Vec<(usize, String, &'t DeTable<'i>)>
+pub fn number<T>(
+    &mut self,
+    table: &DeTable<'_>,
+    at: usize,
+    path: &str,
+    name: &str,
+    convert: impl Fn(u64) -> Option<T>,
+) -> Option<T>
+pub fn integers<const N: usize>(
+    &mut self,
+    table: &DeTable<'_>,
+    at: usize,
+    path: &str,
+    name: &str,
+    expected: &'static str,
+) -> Option<[i64; N]>
+pub fn field<'t, 'i>(
+    &mut self,
+    table: &'t DeTable<'i>,
+    at: usize,
+    path: &str,
+    name: &str,
+) -> Option<&'t Spanned<DeValue<'i>>>
+pub fn text(
+    &mut self,
+    table: &DeTable<'_>,
+    at: usize,
+    path: &str,
+    name: &str,
+    valid: fn(&str) -> bool,
+    expected: &'static str,
+) -> Option<String>
+pub fn only(&mut self, table: &DeTable<'_>, path: &str, known: &[&str])
+
+pub fn join(path: &str, name: &str) -> String
+
+pub fn integer(value: &Spanned<DeValue<'_>>) -> Option<u64>
+
+pub fn signed(value: &Spanned<DeValue<'_>>) -> Option<i64>
+
+pub fn is_name(text: &str) -> bool
+
+pub fn is_key(text: &str) -> bool
+```
+
 ## `simwright::scenario`
 
 ```rust

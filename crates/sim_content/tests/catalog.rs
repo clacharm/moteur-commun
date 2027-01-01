@@ -3,6 +3,7 @@
 
 use std::fmt::Display;
 
+use sim_content::reader::Reader;
 use sim_content::{Catalog, Diagnostic, LOCALES, Measure, Problem};
 use sim_localization::Translations;
 use sim_resources::{Line, Stores};
@@ -210,4 +211,30 @@ fn published_recipe_loads_with_its_resources() {
         ),
     ];
     assert!(Catalog::load(files).unwrap().recipe("factory:cut_wood").is_some());
+}
+
+#[test]
+fn a_list_of_signed_numbers_has_an_exact_size() {
+    let read = |list: &str| {
+        let text = format!("schema_version = 1\nposition = {list}");
+        let mut problems = Vec::new();
+        let mut reader = Reader::new("a.toml", &text, &mut problems);
+        let root = reader.root().unwrap();
+        let position = reader.integers::<3>(&root, 0, "", "position", "three whole numbers");
+        let errors: Vec<_> = problems.iter().map(ToString::to_string).collect();
+        (position, errors)
+    };
+    assert_eq!(read("[0x10, -1_000, 0]"), (Some([16, -1_000, 0]), Vec::new()));
+    let limits = read("[-9223372036854775808, 9223372036854775807, 0]").0;
+    assert_eq!(limits, Some([i64::MIN, i64::MAX, 0]));
+    for wrong in [
+        "[1, 2]",
+        "[1, 2, 3, 4]",
+        "[1, 2.5, 3]",
+        "[1, 2, 9223372036854775808]",
+        "7",
+    ] {
+        let expected = "a.toml:2: position: expected three whole numbers".to_owned();
+        assert_eq!(read(wrong), (None, vec![expected]), "{wrong}");
+    }
 }
