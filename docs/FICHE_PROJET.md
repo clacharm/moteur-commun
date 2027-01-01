@@ -5,7 +5,7 @@ categorie: outil
 etat: en développement
 niveau: 3
 version: 0.1.0
-prochaine_etape: demandes des applications (besoins nets, ordres modifiables, capacité commune), puis phase 6.
+prochaine_etape: demandes des applications (capacité commune, besoins nets, pièces gardées pour un lot), puis phase 6.
 verifie_le: 2027-01-01
 ---
 
@@ -17,7 +17,7 @@ Faire évoluer un monde simulé de façon reproductible, sans interface graphiqu
 
 ## Où il en est
 
-**Fait** : phases 1 à 5 sur 6 (horloge, agenda, systèmes périodiques, commandes datées, pause, pas à pas, vitesse ; unités exactes, stocks avec réservation, catalogue de ressources et de recettes, machines avec puissance et énergie limitées ; sauvegarde et reprise exacte, avec refus des fichiers abîmés) ; scénarios de départ en TOML (stocks, machines, commandes datées) ; programme en ligne de commande `simwright` pour vérifier, lancer, sauvegarder, reprendre et afficher ; textes traduits en français et en anglais, un fichier TOML par langue.
+**Fait** : phases 1 à 5 sur 6 (horloge, agenda, systèmes périodiques, commandes datées, pause, pas à pas, vitesse ; unités exactes, stocks avec réservation, catalogue de ressources et de recettes, machines avec puissance et énergie limitées ; sauvegarde et reprise exacte, avec refus des fichiers abîmés) ; scénarios de départ en TOML (stocks, machines, commandes datées) ; priorité et taille des ordres modifiables en cours de partie ; programme en ligne de commande `simwright` pour vérifier, lancer, sauvegarder, reprendre et afficher ; textes traduits en français et en anglais, un fichier TOML par langue.
 
 **Reste à faire** : phase 6, voir [les spécifications](specifications.md). Les pluriels et le format des nombres ne sont pas gérés par les traductions.
 
@@ -46,7 +46,7 @@ Dépôt public : [clacharm/simwright](https://github.com/clacharm/simwright). Au
 ## Points à surveiller
 
 - L'interface publique va changer.
-- Ralentissement au-delà d'environ 10 000 machines aux fins de cycle étalées : voir [les mesures](mesures.md).
+- Un grand nombre de machines bloquées reste coûteux, car elles sont toutes réexaminées (cas non mesuré) : voir [les mesures](mesures.md).
 - La branche `main` est protégée : pull request et CI verte obligatoires.
 - Tests exécutés sur macOS et Linux ; Windows vérifié par compilation seulement.
 

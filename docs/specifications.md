@@ -298,7 +298,11 @@ inutiles. Un outil limité à 63 bits ne lira pas ces fichiers. Ne sont enregist
 qui ne se recalculent pas : réservations, puissance prise, énergie engagée et dates de fin sont
 reconstruites puis vérifiées. Une table finale révèle un fichier tronqué. Le journal des
 événements et des commandes reste à la charge de l’application, le rejeu n’est pas livré.
-Une seule version de format existe, donc aucune migration n’est encore écrite.
+Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec une priorité nulle.
+
+**Décision du 1er janvier 2027, ordre des machines.** À une même date, les machines partent par
+priorité croissante, puis par ordre de création. Priorité et nombre de cycles changent par commandes
+datées, sans interrompre le cycle en cours. Une machine bloquée ne garde encore aucune pièce.
 
 ## 7. Essais de réception du prototype
 

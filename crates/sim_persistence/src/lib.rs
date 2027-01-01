@@ -13,8 +13,11 @@ use sim_content::{Catalog, Measure, Resource};
 use sim_engine::Engine;
 use sim_resources::ResourceId;
 
-/// Version du format des sauvegardes.
-pub const SCHEMA_VERSION: u64 = 1;
+/// Version du format des sauvegardes. Les versions précédentes restent lisibles.
+///
+/// - 2 : priorité des machines, commandes de priorité et de nombre de cycles.
+/// - 1 : premier format.
+pub const SCHEMA_VERSION: u64 = 2;
 
 /// Fichiers de langue des erreurs, à joindre à ceux de l'application.
 pub const LOCALES: &[&str] = &[
@@ -25,7 +28,7 @@ pub const LOCALES: &[&str] = &[
 /// Refus d'écrire ou de lire une sauvegarde.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// Le format porte un autre numéro de version.
+    /// Le format porte un numéro de version inconnu.
     Version(u64),
     /// Le texte est tronqué, mal formé ou incohérent. Contient le détail, en anglais.
     Invalid(String),
@@ -142,13 +145,13 @@ pub fn save(engine: &Engine, catalog: &Catalog, application: &str) -> Result<Str
 /// viennent de la sauvegarde, pas du catalogue.
 ///
 /// # Errors
-/// Refuse un texte incomplet ou incohérent, une autre version, ou une ressource
+/// Refuse un texte incomplet ou incohérent, une version inconnue, ou une ressource
 /// absente du catalogue ou comptée autrement. La partie en cours n'est pas touchée.
 pub fn load(text: &str, catalog: &Catalog) -> Result<Loaded, Error> {
     let invalid = |error: toml::de::Error| Error::Invalid(error.to_string());
     // Un autre format peut avoir d'autres champs : lire d'abord sa version.
     let Header { schema_version } = toml::from_str(text).map_err(invalid)?;
-    if schema_version != SCHEMA_VERSION {
+    if !(1..=SCHEMA_VERSION).contains(&schema_version) {
         return Err(Error::Version(schema_version));
     }
     let document: Document<Engine> = toml::from_str(text).map_err(invalid)?;

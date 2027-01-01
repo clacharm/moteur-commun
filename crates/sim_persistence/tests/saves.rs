@@ -77,8 +77,9 @@ fn busy() -> Shop {
     stores.reserve(&[Line::new(truck, wood, 3)], &[]).unwrap();
     // La seconde machine manque de puissance jusqu'à l'arrêt de la première.
     let recipe = catalog.recipe("shop:make").unwrap().clone();
-    let second = engine.add_machine(recipe, shop.yard, shop.shelf);
-    engine.set_cycles(second, Some(4)).unwrap();
+    let second_machine = engine.add_machine(recipe, shop.yard, shop.shelf);
+    engine.set_cycles(second_machine, Some(4)).unwrap();
+    engine.set_priority(second_machine, 2).unwrap();
     engine.set_power_limit(Power::from_watts(1_500));
     engine.set_energy_budget(Some(Energy::from_joules(450_000)));
     engine
@@ -89,7 +90,22 @@ fn busy() -> Shop {
         .unwrap();
     for (second, command) in [
         (170, Command::SetEnabled(SystemId(7), false)),
+        (180, Command::SetPriority(second_machine, 3)),
+        (
+            190,
+            Command::SetCycles {
+                machine: second_machine,
+                cycles: Some(6),
+            },
+        ),
         (200, Command::SetMachine(shop.machine, false)),
+        (
+            230,
+            Command::SetCycles {
+                machine: shop.machine,
+                cycles: None,
+            },
+        ),
         (210, Command::Transfer(Line::new(shop.shelf, product, 3), truck)),
         (211, Command::Transfer(Line::new(shop.shelf, product, 3), truck)),
     ] {
@@ -246,8 +262,22 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    let text = "schema_version = 2\nsomething = \"new\"";
-    assert_eq!(load(text, &base()), Err(Error::Version(2)));
+    for version in [0, 3] {
+        let text = format!("schema_version = {version}\nsomething = \"new\"");
+        assert_eq!(load(&text, &base()), Err(Error::Version(version)));
+    }
+}
+
+#[test]
+fn a_save_of_version_1_still_loads() {
+    let mut engine = shop().engine;
+    run(&mut engine, 155);
+    let text = save(&engine, &base(), "").unwrap();
+    let old = text
+        .replace("schema_version = 2", "schema_version = 1")
+        .replace("priority = 0\n", "");
+    assert_ne!(old.len(), text.len());
+    assert_eq!(load(&old, &base()).unwrap().engine, engine);
 }
 
 /// Chaque modification casse une règle différente.

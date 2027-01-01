@@ -15,6 +15,8 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 - `sim_industry`: recipes and machines driven by the clock, with shared power, an energy budget and a named cause for every stop.
 - `sim_engine`: one-off appointments that can be cancelled, dated transfers and machine commands.
 - `sim_content`: resources and recipes in TOML, with every error reported by file and line.
+- Dated commands to change the priority of a machine or its number of cycles during the simulation, also in scenarios. Saves move to format 2; format 1 still loads.
+- Machines with a cycle in progress are no longer examined at each event: with 100,000 machines that finish at different dates, an event costs 0.3 µs instead of 620 µs.
 - Measurements of time, memory and save size, from 100 to 100,000 systems or machines, with `scripts/measure.sh`.
 - `simwright` command-line program: check files, run a scenario, save it, resume it and show its state, in English and French.
 - `sim_scenario`: describe the start of a simulation in a TOML file, with every error reported by file and line. The reference workshop is in `examples/workshop`.

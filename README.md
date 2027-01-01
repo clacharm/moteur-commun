@@ -109,7 +109,7 @@ The engine ships its own texts in English and French. An application adds its fi
 
 - **Ordered agenda.** A `BTreeMap` keeps events sorted, which gives saved games a stable order, and the payload needs neither `Ord` nor `Clone`. Insertion and removal cost O(log n).
 - **Events through a callback.** The engine passes each event to an `FnMut` and stores no history. Static dispatch avoids one allocation per event, and the exclusive borrow prevents the callback from changing the agenda being processed.
-- **Measured limits.** A thousand machines cost almost nothing. Beyond about 10,000 machines that finish at different dates, the engine slows down, because each end of cycle examines all of them. See the [measurements](docs/mesures.md), in French.
+- **Measured limits.** An event costs about 0.3 µs, even with 100,000 machines that finish at different dates. Many blocked machines still cost more, because each end of cycle examines all of them. See the [measurements](docs/mesures.md), in French.
 - **Known cost.** A suspended system keeps its appointments, so it still costs one visit per period.
 
 ## Roadmap

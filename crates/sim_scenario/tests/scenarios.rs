@@ -117,6 +117,63 @@ fn commands_run_at_their_date() {
 }
 
 #[test]
+fn orders_change_at_their_date() {
+    let second = r#"cycles = 3
+[[machines]]
+id = "workshop:lathe"
+recipe = "workshop:make_product"
+from = "workshop:yard"
+to = "workshop:shelf"
+cycles = 1
+priority = 1
+[[commands]]
+at_seconds = 5
+priority = { machine = "workshop:saw", value = 2 }
+[[commands]]
+at_seconds = 15
+cycles = { machine = "workshop:lathe", value = 2 }
+[[commands]]
+at_seconds = 45
+cycles = { machine = "workshop:lathe" }
+"#;
+    let mut scenario = load(&(REFERENCE.to_owned() + second));
+    let (saw, lathe) = (
+        scenario.names.machines["workshop:saw"],
+        scenario.names.machines["workshop:lathe"],
+    );
+    let starts: Vec<_> = run(&mut scenario.engine, 60)
+        .into_iter()
+        .filter_map(|(at, event)| match event {
+            Event::Started(id) => Some((at, id)),
+            _ => None,
+        })
+        .collect();
+    // La puissance ne suffit que pour une machine à la fois.
+    assert_eq!(
+        starts,
+        [
+            (0, saw),
+            (10, lathe),
+            (20, lathe),
+            (30, lathe),
+            (40, saw),
+            (50, lathe),
+            (60, lathe)
+        ]
+    );
+    let wrong = second
+        .replace(
+            "value = 2 }\n[[commands]]\nat_seconds = 15",
+            "value = -1 }\n[[commands]]\nat_seconds = 15",
+        )
+        .replace("cycles = { machine = \"workshop:lathe\" }", "cycles = 3");
+    let found = errors(&(REFERENCE.to_owned() + &wrong));
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].contains("commands[0].priority.value: expected a whole number within limits"));
+    assert!(found[1].contains("commands[2].cycles: expected a table"));
+}
+
+#[test]
 fn limits_and_cycles_are_optional() {
     let text = REFERENCE.replace(
         "power_limit_w = 1000",
@@ -200,7 +257,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, priority, cycles and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
