@@ -1,0 +1,273 @@
+//! Le programme, lancé dans des processus séparés.
+#![allow(clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use simwright::localization::Translations;
+
+const CONTENT: &str = "examples/workshop/content.toml";
+const SCENARIO: &str = "examples/workshop/scenario.toml";
+
+/// Dossier propre à un test, effacé à la fin.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("simwright-cli-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn file(&self, name: &str) -> String {
+        self.0.join(name).display().to_string()
+    }
+
+    fn write(&self, name: &str, text: &str) -> String {
+        std::fs::write(self.0.join(name), text).unwrap();
+        self.file(name)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(root().join(path)).unwrap()
+}
+
+/// Réussite, sortie et erreurs.
+fn run(arguments: &[&str]) -> (bool, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_simwright"))
+        .current_dir(root())
+        .env("LC_ALL", "fr_FR.UTF-8")
+        .args(arguments)
+        .output()
+        .unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
+    (output.status.success(), text(output.stdout), text(output.stderr))
+}
+
+#[test]
+fn a_run_shows_the_reference_state() {
+    let (success, output, errors) = run(&["run", SCENARIO, "--content", CONTENT, "--until", "155"]);
+    assert!(success, "{errors}");
+    assert_eq!(
+        output,
+        "Date : 155 s\nÉnergie : 155000 J\n\nStocks\n  workshop:shelf, workshop:product : 15 sur 50, dont 0 réservés\n  workshop:yard, workshop:wood : 70 sur 1000, dont 2 réservés\n\nMachines\n  workshop:saw : cycle en cours, fin à 160 s\n"
+    );
+    let (_, output, _) = run(&[
+        "run",
+        SCENARIO,
+        "--content",
+        CONTENT,
+        "--until",
+        "500",
+        "--lang",
+        "en",
+    ]);
+    assert!(
+        output.ends_with("workshop:saw: blocked, not enough stock\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn another_process_resumes_exactly() {
+    let folder = Folder::new("resume");
+    let (middle, end, direct) = (
+        folder.file("155.toml"),
+        folder.file("500.toml"),
+        folder.file("d.toml"),
+    );
+    let common = ["--content", CONTENT, "--events", "--until"];
+    let call = |first: [&str; 2], until: &str, target: &str| {
+        let arguments = [&first[..], &common, &[until, "--save", target]].concat();
+        let (success, output, errors) = run(&arguments);
+        assert!(success, "{errors}");
+        output
+    };
+    let before = call(["run", SCENARIO], "155", &middle);
+    let after = call(["resume", &middle], "500", &end);
+    let whole = call(["run", SCENARIO], "500", &direct);
+    assert_eq!(std::fs::read(&end).unwrap(), std::fs::read(&direct).unwrap());
+    let events = |output: &str| output.split("Date :").next().unwrap().to_owned();
+    assert_eq!(events(&before) + &events(&after), events(&whole));
+    assert!(events(&after).starts_with("160 s, workshop:saw : fin d'un cycle\n"));
+
+    let (success, shown, _) = run(&["show", &middle, "--content", CONTENT]);
+    assert!(success);
+    assert!(before.ends_with(&shown));
+    // Une date déjà passée est refusée, et la sauvegarde ne change pas.
+    let (success, _, errors) = run(&["resume", &middle, "--content", CONTENT, "--until", "100"]);
+    assert!(!success);
+    assert_eq!(errors, "cible antérieure au temps simulé\n");
+}
+
+#[test]
+fn every_kind_of_event_is_written() {
+    let folder = Folder::new("events");
+    let commands = r#"
+[[commands]]
+at_seconds = 15
+stop = "workshop:saw"
+[[commands]]
+at_seconds = 20
+transfer = { resource = "workshop:product", quantity = 2, from = "workshop:shelf", to = "workshop:truck" }
+[[commands]]
+at_seconds = 21
+transfer = { resource = "workshop:product", quantity = 2, from = "workshop:shelf", to = "workshop:truck" }
+[[commands]]
+at_seconds = 30
+start = "workshop:saw"
+[[inventories]]
+id = "workshop:truck"
+stocks = [{ resource = "workshop:product", capacity = 5 }]
+"#;
+    let text = read(SCENARIO).replace("power_limit_w = 1000", "energy_budget_j = 35000") + commands;
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) = run(&[
+        "run",
+        &scenario,
+        "--content",
+        CONTENT,
+        "--until",
+        "60",
+        "--events",
+        "--lang",
+        "en",
+    ]);
+    assert!(success, "{errors}");
+    for line in [
+        "0 s, workshop:saw: cycle started",
+        "15 s, workshop:saw: stop requested",
+        "20 s, workshop:saw: cycle finished",
+        "20 s, transfer done",
+        "21 s, transfer refused: not enough stock",
+        "30 s, workshop:saw: switched on",
+        "40 s, workshop:saw: blocked, not enough energy left for a full cycle",
+    ] {
+        assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+    }
+}
+
+#[test]
+fn stopped_and_finished_machines_are_described() {
+    let folder = Folder::new("states");
+    let text = read(SCENARIO) + "cycles = 1\n[[commands]]\nat_seconds = 50\nstop = \"workshop:saw\"\n";
+    let scenario = folder.write("s.toml", &text);
+    for (until, state) in [("20", "cycles terminés"), ("60", "arrêtée")] {
+        let (_, output, _) = run(&["run", &scenario, "--content", CONTENT, "--until", until]);
+        assert!(output.ends_with(&format!("workshop:saw : {state}\n")), "{output}");
+    }
+}
+
+#[test]
+fn check_reports_every_error_and_fails() {
+    let (success, output, _) = run(&["check", SCENARIO, "--content", CONTENT]);
+    assert!(success);
+    assert_eq!(output, "Fichiers valides. Ressources : 2. Recettes : 1.\n");
+    assert!(run(&["check", "--content", CONTENT]).0);
+
+    let folder = Folder::new("check");
+    let content = folder.write(
+        "c.toml",
+        &read(CONTENT).replace("duration_seconds = 10", "duration_seconds = 0"),
+    );
+    let (success, output, errors) = run(&["check", "--content", &content]);
+    assert!(!success && output.is_empty());
+    assert_eq!(
+        errors,
+        format!("{content}:14: recipes[0].duration_seconds: expected a whole number within limits\n")
+    );
+    let scenario = folder.write("s.toml", "schema_version = 1\ncolour = 1");
+    let (success, _, errors) = run(&["check", &scenario, "--content", CONTENT]);
+    assert!(!success);
+    assert_eq!(errors.lines().count(), 2, "{errors}");
+}
+
+#[test]
+fn unusable_files_are_explained() {
+    let folder = Folder::new("files");
+    let (success, _, errors) = run(&["check", "--content", "absent.toml"]);
+    assert!(
+        !success && errors.starts_with("absent.toml : lecture impossible ("),
+        "{errors}"
+    );
+
+    let broken = folder.write("broken.toml", "schema_version = 1\n");
+    let (success, _, errors) = run(&["show", &broken, "--content", CONTENT]);
+    assert!(
+        !success && errors.contains("cette sauvegarde est abîmée ou incomplète"),
+        "{errors}"
+    );
+
+    let saved = folder.file("s.toml");
+    run(&[
+        "run",
+        SCENARIO,
+        "--content",
+        CONTENT,
+        "--until",
+        "5",
+        "--save",
+        &saved,
+    ]);
+    let text = std::fs::read_to_string(&saved).unwrap();
+    let foreign = folder.write("foreign.toml", &text.replace("simwright_cli", "other_program"));
+    let (success, _, errors) = run(&["show", &foreign, "--content", CONTENT]);
+    assert!(
+        !success && errors.contains("vient d'une autre application"),
+        "{errors}"
+    );
+
+    let target = folder.file("no/such/folder.toml");
+    let (success, output, errors) = run(&[
+        "run",
+        SCENARIO,
+        "--content",
+        CONTENT,
+        "--until",
+        "5",
+        "--save",
+        &target,
+    ]);
+    assert!(
+        !success && output.is_empty() && errors.contains("écriture impossible"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn help_is_translated_everywhere() {
+    for arguments in [
+        &["--help"][..],
+        &["check", "--help"],
+        &["run", "--help"],
+        &["resume", "--help"],
+        &["show", "--help"],
+    ] {
+        let (success, output, _) = run(arguments);
+        assert!(success);
+        assert!(output.contains("Utilisation : simwright"), "{output}");
+        // Une clé sans traduction serait affichée telle quelle.
+        assert!(!output.contains("help."), "{output}");
+        assert!(output.contains("Affiche cette aide"), "{output}");
+    }
+    assert!(run(&["--version"]).1.starts_with("simwright "));
+    assert!(!run(&["run", SCENARIO, "--content", CONTENT, "--until", "99999999999999"]).0);
+}
+
+#[test]
+fn both_languages_are_complete() {
+    let files = ["en", "fr"].map(|name| read(&format!("crates/sim_cli/locales/{name}.toml")));
+    let texts = Translations::new("en", files.iter().map(String::as_str)).unwrap();
+    assert_eq!(texts.problems(), []);
+}

@@ -129,7 +129,7 @@ fn every_library_is_indexed() {
     let mut folders: Vec<_> = fs::read_dir(root().join("crates"))
         .unwrap()
         .map(|entry| entry.unwrap())
-        .filter(|entry| entry.path().join("Cargo.toml").exists())
+        .filter(|entry| entry.path().join("src/lib.rs").exists())
         .map(|entry| entry.file_name().into_string().unwrap())
         .filter(|name| name != "simwright")
         .collect();

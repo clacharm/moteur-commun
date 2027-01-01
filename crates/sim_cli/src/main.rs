@@ -1,0 +1,389 @@
+//! Programme `simwright` : lancer, sauvegarder et reprendre une simulation sans écran.
+
+use std::fmt::Display;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Arg, ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use simwright::content::{Catalog, Diagnostic};
+use simwright::engine::{self, Engine, Event, SimTime};
+use simwright::industry::{self, MachineId, Status};
+use simwright::localization::{Translations, requested_language};
+use simwright::persistence::{self, load, save, write_file};
+use simwright::resources;
+use simwright::scenario::{Names, Scenario};
+
+const SECOND: u64 = 1_000_000_000;
+const LOCALES: [&str; 2] = [
+    include_str!("../locales/en.toml"),
+    include_str!("../locales/fr.toml"),
+];
+
+// Les textes de l'aide viennent de `locales/`, clés `help.<nom>`.
+#[derive(Parser)]
+#[command(name = "simwright", version)]
+struct Arguments {
+    #[command(subcommand)]
+    action: Action,
+    #[arg(long, value_name = "CODE", global = true)]
+    lang: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    Check {
+        scenario: Option<PathBuf>,
+        #[command(flatten)]
+        content: Content,
+    },
+    Run {
+        scenario: PathBuf,
+        #[command(flatten)]
+        content: Content,
+        #[command(flatten)]
+        advance: Advance,
+    },
+    Resume {
+        saved: PathBuf,
+        #[command(flatten)]
+        content: Content,
+        #[command(flatten)]
+        advance: Advance,
+    },
+    Show {
+        saved: PathBuf,
+        #[command(flatten)]
+        content: Content,
+    },
+}
+
+#[derive(Args)]
+struct Content {
+    #[arg(long, value_name = "FILE", num_args = 1.., required = true)]
+    content: Vec<PathBuf>,
+}
+
+#[derive(Args)]
+struct Advance {
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(..=u64::MAX / SECOND))]
+    until: u64,
+    #[arg(long, value_name = "FILE")]
+    save: Option<PathBuf>,
+    #[arg(long)]
+    events: bool,
+}
+
+/// Ce que ce programme ajoute à la sauvegarde du moteur.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extra {
+    simwright_cli: u32,
+    names: Names,
+}
+
+/// Simulation en cours, avec les noms à afficher.
+struct World {
+    engine: Engine,
+    names: Names,
+    catalog: Catalog,
+}
+
+/// Textes dans la langue choisie.
+struct Texts {
+    translations: Translations,
+    language: String,
+}
+
+impl Texts {
+    fn say(&self, key: &str, arguments: &[(&str, &dyn Display)]) -> String {
+        self.translations.text(&self.language, key, arguments)
+    }
+
+    fn read(&self, path: &Path) -> Result<String, String> {
+        std::fs::read_to_string(path)
+            .map_err(|error| self.say("cli.error.read", &[("path", &path.display()), ("reason", &error)]))
+    }
+
+    fn catalog(&self, paths: &[PathBuf]) -> Result<Catalog, String> {
+        let files = paths
+            .iter()
+            .map(|path| Ok((path.display().to_string(), self.read(path)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        Catalog::load(files.iter().map(|(name, text)| (name.as_str(), text.as_str()))).map_err(listed)
+    }
+
+    fn scenario(&self, path: &Path, catalog: &Catalog) -> Result<Scenario, String> {
+        let text = self.read(path)?;
+        Scenario::load(&path.display().to_string(), &text, catalog).map_err(listed)
+    }
+
+    fn resume(&self, path: &Path, catalog: Catalog) -> Result<World, String> {
+        let loaded = load(&self.read(path)?, &catalog).map_err(|error| self.refusal(path, &error))?;
+        let extra: Extra = toml::from_str(&loaded.application)
+            .map_err(|_| self.say("cli.error.foreign", &[("path", &path.display())]))?;
+        Ok(World {
+            engine: loaded.engine,
+            names: extra.names,
+            catalog,
+        })
+    }
+
+    /// Le texte traduit, suivi du détail utile pour corriger le fichier.
+    fn refusal(&self, path: &Path, error: &persistence::Error) -> String {
+        let mut reason = self.say(error.key(), &[]);
+        match error {
+            persistence::Error::UnknownResource(detail)
+            | persistence::Error::ChangedResource(detail)
+            | persistence::Error::Invalid(detail)
+            | persistence::Error::Write(detail) => reason += &format!("\n{detail}"),
+            persistence::Error::Version(_) | persistence::Error::UnnamedResource(_) => {}
+        }
+        self.say(
+            "cli.error.save",
+            &[("path", &path.display()), ("reason", &reason)],
+        )
+    }
+
+    fn advance(&self, world: &mut World, advance: &Advance) -> Result<(), String> {
+        let World { engine, names, .. } = world;
+        engine
+            .run_until(SimTime(advance.until * SECOND), |at, event| {
+                if let Some(line) = self.event(names, at, event).filter(|_| advance.events) {
+                    println!("{line}");
+                }
+            })
+            .map_err(|error| self.say(error.key(), &[]))?;
+        if let Some(path) = &advance.save {
+            let text = toml::to_string(&Extra {
+                simwright_cli: 1,
+                names: world.names.clone(),
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|extra| {
+                save(&world.engine, &world.catalog, &extra).map_err(|error| self.refusal(path, &error))
+            })?;
+            write_file(path, &text).map_err(|error| {
+                self.say(
+                    "cli.error.write",
+                    &[("path", &path.display()), ("reason", &error)],
+                )
+            })?;
+            // Une confirmation n'est pas un résultat : la sortie reste comparable.
+            eprintln!("{}", self.say("cli.saved", &[("path", &path.display())]));
+        }
+        self.show(world);
+        Ok(())
+    }
+
+    /// Ligne d'un événement. Ce programme ne crée ni système ni rendez-vous.
+    fn event(&self, names: &Names, at: SimTime, event: Event) -> Option<String> {
+        let date = seconds(at);
+        let machine = |key, id, reason: &str| {
+            let name = machine_name(names, id);
+            let arguments: [(&str, &dyn Display); 3] =
+                [("date", &date), ("machine", &name), ("reason", &reason)];
+            self.say(key, &arguments)
+        };
+        Some(match event {
+            Event::Started(id) => machine("cli.event.started", id, ""),
+            Event::Finished(id) => machine("cli.event.finished", id, ""),
+            Event::Blocked(id, cause) => machine("cli.event.blocked", id, &self.say(cause.key(), &[])),
+            Event::MachineChanged(id, true) => machine("cli.event.enabled", id, ""),
+            Event::MachineChanged(id, false) => machine("cli.event.disabled", id, ""),
+            Event::Transferred(_) => self.say("cli.event.transferred", &[("date", &date)]),
+            Event::Refused(_, refusal) => {
+                let reason = self.say(refusal.key(), &[]);
+                self.say("cli.event.refused", &[("date", &date), ("reason", &reason)])
+            }
+            Event::EnabledChanged(..) | Event::Tick(_) | Event::ScheduleExhausted(_) | Event::Due(_) => {
+                return None;
+            }
+        })
+    }
+
+    fn show(&self, world: &World) {
+        let engine = &world.engine;
+        println!("{}", self.say("cli.date", &[("date", &seconds(engine.now()))]));
+        println!(
+            "{}",
+            self.say("cli.energy", &[("joules", &engine.energy_used().joules().0)])
+        );
+        println!("\n{}", self.say("cli.stocks", &[]));
+        for (place, id) in &world.names.inventories {
+            for resource in world.catalog.resources() {
+                let balance = world
+                    .catalog
+                    .resource_id(&resource.key)
+                    .and_then(|resource| engine.stores().balance(*id, resource));
+                if let Some(balance) = balance {
+                    let arguments: [(&str, &dyn Display); 5] = [
+                        ("place", place),
+                        ("resource", &resource.key),
+                        ("total", &balance.total),
+                        ("capacity", &balance.capacity),
+                        ("reserved", &balance.reserved),
+                    ];
+                    println!("  {}", self.say("cli.stock", &arguments));
+                }
+            }
+        }
+        println!("\n{}", self.say("cli.machines", &[]));
+        for (machine, id) in &world.names.machines {
+            let (mut date, mut reason) = (String::new(), String::new());
+            let key = match engine.machine(*id) {
+                None => continue,
+                Some(Status::Ready) => "cli.ready",
+                Some(Status::Done) => "cli.done",
+                Some(Status::Stopped) => "cli.stopped",
+                Some(Status::Running { until, .. }) => {
+                    date = seconds(until);
+                    "cli.running"
+                }
+                Some(Status::Blocked(cause)) => {
+                    reason = self.say(cause.key(), &[]);
+                    "cli.blocked"
+                }
+            };
+            let arguments: [(&str, &dyn Display); 3] =
+                [("machine", machine), ("date", &date), ("reason", &reason)];
+            println!("  {}", self.say(key, &arguments));
+        }
+    }
+
+    fn answer(&self, action: &Action) -> Result<(), String> {
+        match action {
+            Action::Check { scenario, content } => {
+                let catalog = self.catalog(&content.content)?;
+                if let Some(path) = scenario {
+                    self.scenario(path, &catalog)?;
+                }
+                let (resources, recipes) = (catalog.resources().count(), catalog.recipes().count());
+                println!(
+                    "{}",
+                    self.say("cli.valid", &[("resources", &resources), ("recipes", &recipes)])
+                );
+                Ok(())
+            }
+            Action::Run {
+                scenario,
+                content,
+                advance,
+            } => {
+                let catalog = self.catalog(&content.content)?;
+                let Scenario { engine, names, .. } = self.scenario(scenario, &catalog)?;
+                let mut world = World {
+                    engine,
+                    names,
+                    catalog,
+                };
+                self.advance(&mut world, advance)
+            }
+            Action::Resume {
+                saved,
+                content,
+                advance,
+            } => {
+                let mut world = self.resume(saved, self.catalog(&content.content)?)?;
+                self.advance(&mut world, advance)
+            }
+            Action::Show { saved, content } => {
+                self.show(&self.resume(saved, self.catalog(&content.content)?)?);
+                Ok(())
+            }
+        }
+    }
+}
+
+fn machine_name(names: &Names, wanted: MachineId) -> &str {
+    names
+        .machines
+        .iter()
+        .find(|(_, id)| **id == wanted)
+        .map_or("?", |(name, _)| name)
+}
+
+/// Secondes exactes, avec une partie décimale seulement si elle est utile.
+fn seconds(date: SimTime) -> String {
+    let (whole, rest) = (date.0 / SECOND, date.0 % SECOND);
+    if rest == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}.{rest:09}").trim_end_matches('0').to_owned()
+    }
+}
+
+fn listed(problems: Vec<Diagnostic>) -> String {
+    let lines: Vec<_> = problems.iter().map(ToString::to_string).collect();
+    lines.join("\n")
+}
+
+/// Remplace les textes de l'aide par ceux de la langue choisie.
+fn localized(command: clap::Command, texts: &Texts) -> clap::Command {
+    let say = |key: &str| texts.say(&format!("help.{key}"), &[]);
+    let mut template = format!("{{about}}\n\n{} {{usage}}\n", say("usage"));
+    for (present, key, part) in [
+        (command.has_subcommands(), "commands", "subcommands"),
+        (
+            command.get_positionals().next().is_some(),
+            "arguments",
+            "positionals",
+        ),
+        (true, "options", "options"),
+    ] {
+        if present {
+            template += &format!("\n{}\n{{{part}}}\n", say(key));
+        }
+    }
+    let about = match command.get_name() {
+        "simwright" => say("about"),
+        name => say(name),
+    };
+    command
+        .about(about)
+        .help_template(template)
+        .disable_help_flag(true)
+        .disable_version_flag(true)
+        .disable_help_subcommand(true)
+        .arg(Arg::new("help").short('h').long("help").action(ArgAction::Help))
+        .mut_args(|argument| {
+            let text = say(argument.get_id().as_str());
+            argument.help(text)
+        })
+        .mut_subcommands(|command| localized(command, texts))
+}
+
+fn main() -> ExitCode {
+    let files = LOCALES
+        .iter()
+        .chain(engine::LOCALES)
+        .chain(resources::LOCALES)
+        .chain(industry::LOCALES)
+        .chain(persistence::LOCALES);
+    let translations = match Translations::new("en", files.copied()) {
+        Ok(translations) => translations,
+        Err(error) => {
+            eprintln!("locales: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let request = requested_language(std::env::args(), |name| std::env::var(name).ok());
+    let language = translations.choose(&request).to_owned();
+    let texts = Texts {
+        translations,
+        language,
+    };
+    let version = Arg::new("version")
+        .short('V')
+        .long("version")
+        .action(ArgAction::Version);
+    let command = localized(Arguments::command().arg(version), &texts);
+    let arguments = Arguments::from_arg_matches(&command.get_matches()).unwrap_or_else(|error| error.exit());
+    match texts.answer(&arguments.action) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
