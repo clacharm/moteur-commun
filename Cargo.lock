@@ -25,6 +25,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moteur_commun"
+version = "0.1.0"
+dependencies = [
+ "sim_content",
+ "sim_engine",
+ "sim_localization",
+ "sim_resources",
+ "sim_units",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.113"
 source = "registry+https://github.com/rust-lang/crates.io-index"

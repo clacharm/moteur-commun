@@ -23,7 +23,7 @@ Faire évoluer un monde simulé de façon reproductible, sans interface graphiqu
 
 ## Technique
 
-Rust 1.89 au minimum, édition 2024. Six bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_units`, `sim_resources`, `sim_content`, `sim_localization`. Seule dépendance directe : `toml`.
+Rust 1.89 au minimum, édition 2024. Point d'entrée : `moteur_commun`. Derrière lui, six bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_units`, `sim_resources`, `sim_content`, `sim_localization`. Seule dépendance directe : `toml`.
 
 ## Lancer et tester
 
@@ -37,6 +37,7 @@ Dépôt public : [clacharm/moteur-commun](https://github.com/clacharm/moteur-com
 
 | Document | Présent |
 |---|---|
+| Guide d'utilisation (personnes et agents) | oui, [USING.md](USING.md) et [API.md](API.md), en anglais |
 | README | oui, [README.md](../README.md), en anglais |
 | CHANGELOG | oui, [CHANGELOG.md](../CHANGELOG.md), en anglais |
 | CONTRIBUTING | oui, [CONTRIBUTING.md](../CONTRIBUTING.md), en anglais |

@@ -8,7 +8,7 @@ A deterministic, modular simulation engine in stable Rust that runs without any 
 
 ## What works today
 
-The workspace holds six libraries:
+The `moteur_commun` library gives access to everything. Behind it, the workspace holds six libraries:
 
 - [`sim_core`](crates/sim_core/src/lib.rs): simulated dates, strictly positive durations and the ordered agenda.
 - [`sim_engine`](crates/sim_engine/src/lib.rs): drives time and exposes commands, queries and events.
@@ -20,6 +20,10 @@ The workspace holds six libraries:
 The only direct external dependency is `toml`.
 
 You can register periodic systems, enable or suspend them with dated commands, pause, step, resume, and run at any rational speed.
+
+## Use it in your project
+
+Read **[Using Moteur commun](docs/USING.md)**: one short guide with tested examples, written for people and for coding agents. You do not need to read the source code. The exact signatures are in the [API index](docs/API.md).
 
 ## Try it
 
@@ -106,9 +110,9 @@ The engine ships its own texts in English and French. An application adds its fi
 | 5 | Scenarios, command-line program, measurements | Planned |
 | 6 | Logistics, economy, agents, energy and heat, as applications need them | Planned |
 
-## Documentation
+## Design documents
 
-The design documents are in French:
+They are in French:
 
 - [Specifications and roadmap](docs/specifications.md)
 - [Rules for applications](docs/architecture-clients.md)

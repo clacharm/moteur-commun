@@ -1,5 +1,8 @@
 # Moteur commun
 
+**Pour utiliser le moteur depuis une autre application, lire seulement [docs/USING.md](docs/USING.md)**,
+et [docs/API.md](docs/API.md) pour les signatures exactes. La suite concerne le développement du moteur.
+
 Bibliothèque Rust déterministe et générique. Lire les spécifications et les
 contrats dans docs/ avant toute évolution. La simulation reste utilisable sans
 écran. Les contenus des applications sont externes et les éditeurs partagent la validation.
@@ -10,6 +13,13 @@ Les applications connaissent le moteur, le moteur ne connaît aucune application
 Aucune mention d’un jeu dans le code, les exemples, les tests ou la documentation.
 Seule exception : la section « Projects using this engine » du README.
 Le contrat entre un jeu et le moteur s’écrit dans le dépôt du jeu.
+
+## Documentation et tests
+
+- Toute fonction publique a un commentaire Rustdoc : rôle, unités, erreurs.
+- Une fonction ajoutée ou modifiée met à jour `docs/USING.md` dans le même commit. Ses exemples sont des tests.
+- Régénérer l’index : `UPDATE_API=1 cargo test -p moteur_commun --test documentation`.
+- Écrire les tests avec le code : cas normal, limites, refus sans effet. Une correction commence par un test qui échoue.
 
 ## Travail et mémoire APMP
 

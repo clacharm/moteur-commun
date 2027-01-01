@@ -43,7 +43,15 @@ The CI runs the same checks and scans the whole history for secrets.
 - **No display.** The engine runs without a window and does not depend on Bevy or on any other interface.
 - **Independent.** Applications know the engine; the engine knows no application. Names, resources, recipes, scenarios and rules of a given world belong to the application.
 - **Generic.** Before adding a feature, read the [rules for applications](docs/architecture-clients.md) and the [specifications](docs/specifications.md). A mechanism belongs here if it stays true in another world.
-- **Documented.** Every public item needs a documentation comment: the build refuses it otherwise. Unsafe code is forbidden.
+- **Documented for users.** People and agents must be able to use the engine without reading its code. Every public item needs a documentation comment, and [USING.md](docs/USING.md) must explain every function of the clock, stocks and content. The tests refuse it otherwise, and they run every example of the guide.
+- **Tested.** Cover the normal case, the limits and the refusals. A fix starts with a test that fails.
+- Unsafe code is forbidden.
+
+After a change to the public API, update the [index](docs/API.md):
+
+```bash
+UPDATE_API=1 cargo test -p moteur_commun --test documentation
+```
 
 ## Translate
 
