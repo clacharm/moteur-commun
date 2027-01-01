@@ -105,6 +105,8 @@ struct Machine {
     enabled: bool,
     /// Rang de départ, le plus petit d'abord.
     priority: u32,
+    /// Bloquée, garde les entrées déjà libres qu'elle consommera.
+    keep_inputs: bool,
     /// Cycles encore à commencer. `None` : sans fin.
     remaining: Option<u64>,
     job: Option<Job>,
@@ -115,6 +117,55 @@ impl Machine {
     fn is_waiting(&self) -> bool {
         self.job.is_none() && self.enabled && self.remaining != Some(0)
     }
+
+    /// Met de côté les entrées libres que le prochain cycle consommera. Ce qu'il
+    /// rend au même lieu, comme un outil, reste disponible : le garder pourrait
+    /// empêcher de fabriquer ce que la machine attend.
+    fn keep(&self, stores: &Stores, kept: &mut Kept) {
+        let returned = group(&self.outputs);
+        for (slot, needed) in group(&self.inputs) {
+            let consumed = needed.saturating_sub(returned.get(&slot).copied().unwrap_or(0));
+            let free = free_beyond(slot, stores, kept);
+            if consumed.min(free) > 0 {
+                *kept.entry(slot).or_default() += consumed.min(free);
+            }
+        }
+    }
+}
+
+/// Quantités mises de côté pendant un examen, par lieu et ressource.
+type Kept = BTreeMap<(InventoryId, ResourceId), u64>;
+
+fn group(lines: &[Line]) -> Kept {
+    let mut amounts = Kept::new();
+    for line in lines {
+        let amount = amounts.entry((line.inventory, line.resource)).or_default();
+        *amount = amount.saturating_add(line.amount);
+    }
+    amounts
+}
+
+/// Quantité libre que personne n'a mise de côté.
+fn free_beyond(slot: (InventoryId, ResourceId), stores: &Stores, kept: &Kept) -> u64 {
+    let free = stores.balance(slot.0, slot.1).map_or(0, |balance| balance.free());
+    free.saturating_sub(kept.get(&slot).copied().unwrap_or(0))
+}
+
+/// Vérifie que des entrées ne touchent pas aux quantités mises de côté.
+fn respects(inputs: &[Line], stores: &Stores, kept: &Kept) -> Result<(), Refusal> {
+    if kept.is_empty() {
+        return Ok(());
+    }
+    for (slot, needed) in group(inputs) {
+        let free = free_beyond(slot, stores, kept);
+        if needed > free {
+            return Err(Refusal::NotEnoughStock {
+                needed: Line::new(slot.0, slot.1, needed),
+                free,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +195,9 @@ struct MachineImage {
     // Absente des sauvegardes de version 1.
     #[serde(default)]
     priority: u32,
+    // Absente des sauvegardes de version 1 à 3.
+    #[serde(default)]
+    keep_inputs: bool,
     remaining: Option<u64>,
     inputs: Vec<Line>,
     outputs: Vec<Line>,
@@ -172,6 +226,7 @@ impl From<Factory> for FactoryImage {
                     power: machine.recipe.power,
                     enabled: machine.enabled,
                     priority: machine.priority,
+                    keep_inputs: machine.keep_inputs,
                     remaining: machine.remaining,
                     inputs: machine.inputs,
                     outputs: machine.outputs,
@@ -229,6 +284,7 @@ impl TryFrom<FactoryImage> for Factory {
                     outputs: saved.outputs,
                     enabled: saved.enabled,
                     priority: saved.priority,
+                    keep_inputs: saved.keep_inputs,
                     remaining: saved.remaining,
                     job,
                     blocked: saved.blocked,
@@ -279,6 +335,7 @@ impl Factory {
                 outputs,
                 enabled: true,
                 priority: 0,
+                keep_inputs: false,
                 remaining: None,
                 job: None,
                 blocked: None,
@@ -332,6 +389,15 @@ impl Factory {
         self.waiting.remove(&(previous, id));
         self.update_waiting(id);
         Some(previous != priority)
+    }
+
+    /// Choisit si une machine bloquée garde les entrées déjà libres qu'elle
+    /// consommera. Les machines qui passent après elle ne peuvent pas les prendre.
+    /// Faux au départ. Renvoie `None` si la machine est inconnue, sinon indique si
+    /// le réglage a changé.
+    pub fn set_keep_inputs(&mut self, id: MachineId, keep: bool) -> Option<bool> {
+        let machine = self.machines.get_mut(&id)?;
+        Some(std::mem::replace(&mut machine.keep_inputs, keep) != keep)
     }
 
     /// Range une machine parmi celles à examiner, ou l'en retire.
@@ -441,9 +507,11 @@ impl Factory {
     }
 
     /// Démarre chaque machine en service qui dispose de tout, par priorité puis par
-    /// ordre de création.
+    /// ordre de création. Une machine bloquée qui garde ses entrées les met de côté
+    /// pour la suite de cet examen : la première servie n'attend donc jamais les suivantes.
     pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change> {
         let mut changes = Vec::new();
+        let mut kept = Kept::new();
         self.waiting.retain(|&(_, id)| {
             let Some(machine) = self.machines.get_mut(&id) else {
                 return false;
@@ -459,7 +527,7 @@ impl Factory {
             };
             let energy = recipe.power.during(recipe.duration);
             let plan = supply
-                .check(&machine.inputs, &machine.outputs, recipe, stores)
+                .check(&machine.inputs, &machine.outputs, recipe, stores, &kept)
                 .and_then(|()| {
                     let until = now.checked_add(recipe.duration).ok_or(Blocked::Overflow)?;
                     let power = self
@@ -494,6 +562,9 @@ impl Factory {
                         changes.push(Change::Blocked(id, cause));
                     }
                     machine.blocked = Some(cause);
+                    if machine.keep_inputs {
+                        machine.keep(stores, &mut kept);
+                    }
                 }
             }
             machine.is_waiting()
@@ -514,8 +585,12 @@ impl Supply {
         outputs: &[Line],
         recipe: &Recipe,
         stores: &Stores,
+        kept: &Kept,
     ) -> Result<(), Blocked> {
-        stores.check(inputs, outputs).map_err(Blocked::Stores)?;
+        stores
+            .check(inputs, outputs)
+            .and_then(|()| respects(inputs, stores, kept))
+            .map_err(Blocked::Stores)?;
         if let Some(free) = self.power_free.filter(|free| recipe.power > *free) {
             return Err(Blocked::Power {
                 needed: recipe.power,

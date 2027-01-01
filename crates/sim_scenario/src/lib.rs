@@ -182,7 +182,7 @@ impl Builder<'_> {
         self.reader.only(
             item.table,
             item.path,
-            &["id", "recipe", "from", "to", "cycles", "priority"],
+            &["id", "recipe", "from", "to", "cycles", "priority", "keep_inputs"],
         );
         let key = self.key(item, "id");
         let recipe = self.recipe(item);
@@ -192,6 +192,7 @@ impl Builder<'_> {
         let priority = self
             .optional(item, "priority", |value| u32::try_from(value).ok())
             .unwrap_or(0);
+        let keep = item.table.contains_key("keep_inputs") && self.flag(item, "keep_inputs") == Some(true);
         let mut id = None;
         if let (Some(recipe), Some(from), Some(to)) = (recipe, from, to) {
             // Sans cette vérification, la machine resterait bloquée pour toujours.
@@ -205,6 +206,7 @@ impl Builder<'_> {
             id = engine
                 .set_cycles(machine, cycles)
                 .and_then(|()| engine.set_priority(machine, priority))
+                .and_then(|()| engine.set_keep_inputs(machine, keep))
                 .is_ok()
                 .then_some(machine);
         }
@@ -214,11 +216,19 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 5] = ["start", "stop", "priority", "cycles", "transfer"];
+        const ACTIONS: [&str; 6] = ["start", "stop", "priority", "cycles", "keep_inputs", "transfer"];
         self.reader.only(
             item.table,
             item.path,
-            &["at_seconds", "start", "stop", "priority", "cycles", "transfer"],
+            &[
+                "at_seconds",
+                "start",
+                "stop",
+                "priority",
+                "cycles",
+                "keep_inputs",
+                "transfer",
+            ],
         );
         // La date 0 est close dès le départ : la première seconde est la première date possible.
         let date = self
@@ -232,12 +242,14 @@ impl Builder<'_> {
             .collect();
         let command = match chosen[..] {
             ["transfer"] => self.transfer(item),
-            [name @ ("priority" | "cycles")] => self.setting(item, name),
+            [name @ ("priority" | "cycles" | "keep_inputs")] => self.setting(item, name),
             [name] => self
                 .find(item, name, |builder| &builder.machines)
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
-                let expected = Problem::Expected("exactly one of start, stop, priority, cycles and transfer");
+                let expected = Problem::Expected(
+                    "exactly one of start, stop, priority, cycles, keep_inputs and transfer",
+                );
                 self.reader.report(item.at, item.path, expected);
                 None
             }
@@ -276,6 +288,10 @@ impl Builder<'_> {
                 machine: machine?,
                 cycles,
             });
+        }
+        if name == "keep_inputs" {
+            let keep = self.flag(item, "value");
+            return Some(Command::SetKeepInputs(machine?, keep?));
         }
         let value = self.reader.number(item.table, item.at, path, "value", |value| {
             u32::try_from(value).ok()
@@ -360,6 +376,14 @@ impl Builder<'_> {
     fn optional<T>(&mut self, item: Item<'_>, name: &str, convert: impl Fn(u64) -> Option<T>) -> Option<T> {
         item.table.get(name)?;
         self.reader.number(item.table, item.at, item.path, name, convert)
+    }
+
+    fn flag(&mut self, item: Item<'_>, name: &str) -> Option<bool> {
+        let flag = item.table.get(name).and_then(|value| value.get_ref().as_bool());
+        if flag.is_none() {
+            self.expected(item, name, "true or false");
+        }
+        flag
     }
 
     fn expected(&mut self, item: Item<'_>, name: &str, what: &'static str) {

@@ -38,6 +38,9 @@ pub enum Command {
     /// Fixe le rang de départ d'une machine, le plus petit d'abord. Le cycle en
     /// cours se termine.
     SetPriority(MachineId, u32),
+    /// Choisit si une machine bloquée garde les entrées déjà libres qu'elle
+    /// consommera.
+    SetKeepInputs(MachineId, bool),
     /// Fixe le nombre de cycles encore à commencer. Le cycle en cours se termine.
     SetCycles {
         /// Machine concernée.
@@ -70,6 +73,8 @@ pub enum Event {
     MachineChanged(MachineId, bool),
     /// Le rang de départ d'une machine a changé.
     PriorityChanged(MachineId, u32),
+    /// Une machine garde désormais ses entrées quand elle est bloquée, ou ne les garde plus.
+    KeepInputsChanged(MachineId, bool),
     /// Le nombre de cycles encore à commencer a été fixé.
     CyclesChanged(MachineId, Option<u64>),
     /// Un transfert demandé a été fait.
@@ -384,6 +389,7 @@ impl Engine {
             }
             Command::SetMachine(id, _)
             | Command::SetPriority(id, _)
+            | Command::SetKeepInputs(id, _)
             | Command::SetCycles { machine: id, .. }
                 if self.factory.status(id).is_none() =>
             {
@@ -471,6 +477,23 @@ impl Engine {
         Ok(())
     }
 
+    /// Choisit si une machine bloquée garde les entrées déjà libres qu'elle
+    /// consommera. Les machines qui passent après elle ne peuvent pas les prendre ;
+    /// un transfert le peut. Ce que le cycle rend au même lieu, comme un outil,
+    /// n'est pas gardé. Faux au départ. Pendant la simulation, préférer
+    /// [`Command::SetKeepInputs`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse une machine inconnue.
+    pub fn set_keep_inputs(&mut self, id: MachineId, keep: bool) -> Result<(), Error> {
+        let changed = self
+            .factory
+            .set_keep_inputs(id, keep)
+            .ok_or(Error::UnknownMachine)?;
+        self.changed |= changed;
+        Ok(())
+    }
+
     /// Lit l'état d'une machine.
     pub fn machine(&self, id: MachineId) -> Option<Status> {
         self.factory.status(id)
@@ -552,6 +575,7 @@ impl Engine {
                 Action::Apply(
                     Command::SetMachine(id, _)
                     | Command::SetPriority(id, _)
+                    | Command::SetKeepInputs(id, _)
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
                 Action::Apply(Command::Transfer(..)) => true,
@@ -688,6 +712,12 @@ impl Engine {
                 if self.factory.set_priority(id, priority) == Some(true) {
                     self.changed = true;
                     emit(self.now, Event::PriorityChanged(id, priority));
+                }
+            }
+            Command::SetKeepInputs(id, keep) => {
+                if self.factory.set_keep_inputs(id, keep) == Some(true) {
+                    self.changed = true;
+                    emit(self.now, Event::KeepInputsChanged(id, keep));
                 }
             }
             Command::SetCycles { machine, cycles } => {

@@ -236,7 +236,11 @@ engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap()
 - During the simulation, move goods with `Command::Transfer`: it is dated, so a replay gives the same result. It answers with `Event::Transferred` or `Event::Refused`.
 - `set_cycles(machine, Some(8))` makes a machine stop after 8 more cycles; its status is then `Done`.
 - To change the orders during the simulation, send `Command::SetPriority(machine, 2)` or `Command::SetCycles { machine, cycles: Some(8) }`. They are dated, and a cycle in progress always ends. They answer with `Event::PriorityChanged` or `Event::CyclesChanged`. Every machine starts with priority 0; `set_priority` changes it before the start.
-- A blocked machine keeps nothing for itself: a machine with a lower priority may take the pieces it waits for.
+- By default, a blocked machine keeps nothing: a machine that comes after it may take the pieces it waits for. `set_keep_inputs(machine, true)`, or the dated `Command::SetKeepInputs(machine, true)`, makes it keep the free inputs that its next cycle consumes. The event is `Event::KeepInputsChanged`.
+  - It keeps them only from the machines that come after it, and only while it is blocked: not during a cycle, and not when it is stopped. Two machines never block each other this way.
+  - What the cycle gives back to the same inventory, such as a tool, is not kept.
+  - Nothing is reserved in `Stores`: `balance` still counts these pieces as free, and a transfer may take them.
+  - If a piece never arrives, the others stay kept. Turn the setting off to release them.
 - To share one tool or one worker between machines, make it a resource: each recipe takes 1 and gives 1 back. Give it a capacity of one more than the number you own, because the tool is still there while its return is promised.
 - `set_energy_budget` limits the total energy since the start. A cycle starts only if the whole cycle fits. `power_used` gives the power taken now.
 
@@ -294,9 +298,9 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end) or `transfer = { resource, quantity, from, to }`. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
-- Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles` and `priority` for a machine, `quantity` for a stock (0 by default).
+- Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority` and `keep_inputs` for a machine, `quantity` for a stock (0 by default).
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.

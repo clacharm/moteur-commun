@@ -299,7 +299,12 @@ qui ne se recalculent pas : réservations, puissance prise, énergie engagée et
 reconstruites puis vérifiées. Une table finale révèle un fichier tronqué. Le journal des
 événements et des commandes reste à la charge de l’application, le rejeu n’est pas livré.
 Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec une priorité nulle. Le format 3 ajoute la place
-commune des lieux.
+commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dans les formats précédents.
+
+**Décision du 1er janvier 2027, pièces gardées.** Une machine bloquée peut garder les entrées libres que
+son prochain cycle consommera. Ce n’est pas une réservation : à chaque examen, les machines passent dans
+l’ordre et chacune met de côté sa part pour les suivantes. Deux machines ne peuvent donc pas se bloquer
+l’une l’autre. Un outil rendu au même lieu n’est pas gardé, car il peut servir à fabriquer la pièce attendue.
 
 **Décision du 1er janvier 2027, place commune.** Un lieu peut limiter la place totale de ses ressources,
 en plus de la capacité de chacune. La place par unité est un entier choisi par l’application. Une entrée
@@ -307,7 +312,7 @@ promise compte dès sa réservation, et la place rendue par les entrées d’un 
 
 **Décision du 1er janvier 2027, ordre des machines.** À une même date, les machines partent par
 priorité croissante, puis par ordre de création. Priorité et nombre de cycles changent par commandes
-datées, sans interrompre le cycle en cours. Une machine bloquée ne garde encore aucune pièce.
+datées, sans interrompre le cycle en cours.
 
 ## 7. Essais de réception du prototype
 

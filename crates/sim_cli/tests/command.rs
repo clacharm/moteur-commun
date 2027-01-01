@@ -171,6 +171,12 @@ cycles = { machine = "workshop:saw", value = 2 }
 [[commands]]
 at_seconds = 3
 cycles = { machine = "workshop:saw" }
+[[commands]]
+at_seconds = 4
+keep_inputs = { machine = "workshop:saw", value = true }
+[[commands]]
+at_seconds = 5
+keep_inputs = { machine = "workshop:saw", value = false }
 "#;
     let scenario = folder.write("s.toml", &text);
     let (success, output, errors) =
@@ -180,6 +186,8 @@ cycles = { machine = "workshop:saw" }
         "1 s, workshop:saw : priorité 4",
         "2 s, workshop:saw : cycles restants fixés à 2",
         "3 s, workshop:saw : cycles sans fin",
+        "4 s, workshop:saw : garde ses pièces en attendant",
+        "5 s, workshop:saw : ne garde plus ses pièces",
     ] {
         assert!(output.lines().any(|found| found == line), "{line}\n{output}");
     }

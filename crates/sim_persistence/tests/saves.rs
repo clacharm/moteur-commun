@@ -82,6 +82,7 @@ fn busy() -> Shop {
     let second_machine = engine.add_machine(recipe, shop.yard, shop.shelf);
     engine.set_cycles(second_machine, Some(4)).unwrap();
     engine.set_priority(second_machine, 2).unwrap();
+    engine.set_keep_inputs(second_machine, true).unwrap();
     engine.set_power_limit(Power::from_watts(1_500));
     engine.set_energy_budget(Some(Energy::from_joules(450_000)));
     engine
@@ -93,6 +94,7 @@ fn busy() -> Shop {
     for (second, command) in [
         (170, Command::SetEnabled(SystemId(7), false)),
         (180, Command::SetPriority(second_machine, 3)),
+        (185, Command::SetKeepInputs(shop.machine, true)),
         (
             190,
             Command::SetCycles {
@@ -264,7 +266,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 4] {
+    for version in [0, 5] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -276,9 +278,11 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 3", "schema_version = 1")
+        .replace("schema_version = 4", "schema_version = 1")
         .replace("priority = 0\n", "")
+        .replace("keep_inputs = false\n", "")
         .replace("spaces = []\n", "");
+    assert!(!old.contains("keep_inputs"), "{old}");
     assert!(!old.contains("spaces") && !old.contains("priority"), "{old}");
     assert_ne!(old.len(), text.len());
     assert_eq!(load(&old, &base()).unwrap().engine, engine);

@@ -192,6 +192,8 @@ impl Texts {
             Event::MachineChanged(id, true) => machine("cli.event.enabled", id, ""),
             Event::MachineChanged(id, false) => machine("cli.event.disabled", id, ""),
             Event::PriorityChanged(id, priority) => machine("cli.event.priority", id, &priority.to_string()),
+            Event::KeepInputsChanged(id, true) => machine("cli.event.keeps", id, ""),
+            Event::KeepInputsChanged(id, false) => machine("cli.event.shares", id, ""),
             Event::CyclesChanged(id, Some(cycles)) => machine("cli.event.cycles", id, &cycles.to_string()),
             Event::CyclesChanged(id, None) => machine("cli.event.endless", id, ""),
             Event::Transferred(_) => self.say("cli.event.transferred", &[("date", &date)]),
