@@ -1,0 +1,7 @@
+schema_version = 1
+locale = "fr"
+
+[messages]
+"machine.wood_cutter.name" = "Découpeuse de bois"
+"machine.wood_cutter.description" = "Découpe une grume en planches et récupère la sciure."
+"scenario.first_christmas.name" = "Mon premier Noël"

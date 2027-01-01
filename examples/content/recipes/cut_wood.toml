@@ -1,0 +1,15 @@
+schema_version = 1
+id = "factory:cut_wood"
+duration_seconds = 10
+
+[[inputs]]
+resource = "factory:wood_log"
+quantity = 1
+
+[[outputs]]
+resource = "factory:wood_plank"
+quantity = 4
+
+[[outputs]]
+resource = "factory:sawdust"
+quantity = 1

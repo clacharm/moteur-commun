@@ -1,0 +1,28 @@
+schema_version = 1
+id = "factory:wood_cutter"
+name = "machine.wood_cutter.name"
+description = "machine.wood_cutter.description"
+
+[production]
+recipes = ["factory:cut_wood"]
+speed_factor = 1.0
+
+[energy]
+nominal_power_w = 1500
+standby_power_w = 25
+
+[thermal]
+heat_output_w = 350
+max_temperature_k = 353.15
+
+[maintenance]
+lifetime_hours = 5000
+maintenance_interval_hours = 250
+
+[storage]
+input_capacity = 100
+output_capacity = 50
+
+[graphics]
+model = "models/machines/wood_cutter.glb"
+icon = "icons/wood_cutter.png"

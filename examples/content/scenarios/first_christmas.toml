@@ -1,0 +1,30 @@
+schema_version = 1
+id = "factory:first_christmas"
+name = "scenario.first_christmas.name"
+difficulty = "easy"
+seed = 123456
+
+[world]
+start_date = 2030-12-01T08:00:00Z
+deadline = 2030-12-24T18:00:00Z
+
+[economy]
+initial_money = 10000
+
+[[stocks]]
+resource = "factory:wood_log"
+quantity = 500
+
+[[machines]]
+id = "factory:cutter_01"
+definition = "factory:wood_cutter"
+position = [10, 15, 0]
+
+[[agents]]
+definition = "factory:worker_elf"
+count = 12
+
+[[objectives]]
+type = "produce"
+resource = "factory:wooden_train"
+quantity = 250

@@ -1,0 +1,19 @@
+schema_version = 1
+[[resources]]
+id = "factory:wood_log"
+unit = "piece"
+
+[[resources]]
+id = "factory:wood_plank"
+unit = "piece"
+
+[[resources]]
+id = "factory:sawdust"
+unit = "portion"
+
+[[resources]]
+id = "factory:wooden_train"
+unit = "piece"
+
+[[agents]]
+id = "factory:worker_elf"
