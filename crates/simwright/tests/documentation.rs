@@ -6,11 +6,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const CRATES: [&str; 7] = [
+const CRATES: [&str; 8] = [
     "sim_engine",
     "sim_resources",
     "sim_industry",
     "sim_content",
+    "sim_persistence",
     "sim_units",
     "sim_localization",
     "sim_core",
@@ -144,7 +145,7 @@ fn guide_names_every_public_operation() {
     let words: Vec<_> = guide
         .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
         .collect();
-    for name in ["sim_engine", "sim_resources", "sim_content"] {
+    for name in ["sim_engine", "sim_resources", "sim_content", "sim_persistence"] {
         let source = fs::read_to_string(root().join(format!("crates/{name}/src/lib.rs"))).unwrap();
         for line in signatures(&source).lines() {
             let Some(operation) = line.strip_prefix("pub fn ") else {

@@ -1,13 +1,17 @@
 //! Temps entier et agenda indépendant des domaines de simulation.
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 
 /// Date simulée en nanosecondes depuis l'origine du scénario.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SimTime(pub u64);
 
 /// Intervalle simulé strictement positif, en nanosecondes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SimDuration(NonZeroU64);
 
 impl SimDuration {
@@ -48,21 +52,26 @@ pub enum Phase {
 }
 
 /// Numéro unique attribué par un agenda.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Sequence(u64);
 
-/// Clé totale, indépendante de la valeur transportée.
+/// Place d'une action dans l'agenda. L'ordre est celui des champs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Key {
-    at: SimTime,
-    phase: Phase,
-    priority: u32,
-    id: u64,
-    sequence: Sequence,
+pub struct Key {
+    /// Date de l'action.
+    pub at: SimTime,
+    /// Étape à cette date.
+    pub phase: Phase,
+    /// Rang dans l'étape, le plus petit d'abord.
+    pub priority: u32,
+    /// Identifiant de l'objet concerné.
+    pub id: u64,
+    /// Numéro attribué par l'agenda.
+    pub sequence: Sequence,
 }
 
 /// Agenda ordonné. Le pilote contrôle les dates admissibles.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scheduler<T> {
     pending: BTreeMap<Key, T>,
     next: u64,
@@ -108,6 +117,34 @@ impl<T> Scheduler<T> {
         Some(sequence)
     }
 
+    /// Reconstruit un agenda sauvegardé. Retourne None si un numéro est en double
+    /// ou n'a pas encore été attribué.
+    pub fn restore(next: u64, entries: impl IntoIterator<Item = (Key, T)>) -> Option<Self> {
+        let (mut pending, mut seen) = (BTreeMap::new(), BTreeSet::new());
+        for (key, action) in entries {
+            if key.sequence.0 >= next || !seen.insert(key.sequence) {
+                return None;
+            }
+            pending.insert(key, action);
+        }
+        Some(Self { pending, next })
+    }
+
+    /// Actions en attente, dans l'ordre de leur exécution.
+    pub fn entries(&self) -> impl Iterator<Item = (&Key, &T)> {
+        self.pending.iter()
+    }
+
+    /// Accès aux valeurs transportées, sans changer leur place.
+    pub fn actions_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.pending.values_mut()
+    }
+
+    /// Prochain numéro à attribuer. À `u64::MAX`, l'agenda n'accepte plus rien.
+    pub fn next_sequence(&self) -> u64 {
+        self.next
+    }
+
     /// Date de la première action.
     pub fn next_date(&self) -> Option<SimTime> {
         self.pending.first_key_value().map(|(key, _)| key.at)
@@ -145,6 +182,28 @@ mod tests {
         assert!(queue.schedule(SimTime(0), Phase::System, 0, 0, 1).is_some());
         assert!(queue.schedule(SimTime(0), Phase::System, 0, 0, 2).is_none());
         assert_eq!(queue.pop_due(SimTime(0)).unwrap().2, 1);
+    }
+
+    #[test]
+    fn restored_agenda_is_identical_or_refused() {
+        let mut queue = Scheduler::default();
+        queue.schedule(SimTime(5), Phase::System, 1, 2, 'a').unwrap();
+        queue.schedule(SimTime(3), Phase::Command, 9, 9, 'b').unwrap();
+        let entries: Vec<_> = queue.entries().map(|(key, action)| (*key, *action)).collect();
+        assert_eq!(entries[0].1, 'b');
+        assert_eq!(Scheduler::restore(2, entries.clone()), Some(queue));
+        assert_eq!(Scheduler::restore(1, entries.clone()), None);
+        let twice = [
+            entries[0],
+            (
+                Key {
+                    at: SimTime(9),
+                    ..entries[0].0
+                },
+                'c',
+            ),
+        ];
+        assert_eq!(Scheduler::restore(2, twice), None);
     }
 
     #[test]

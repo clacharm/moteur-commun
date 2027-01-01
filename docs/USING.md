@@ -25,11 +25,12 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Do something once, at a given date | `Engine::schedule`, then react to `Event::Due` |
 | Store things, reserve them, move them | `resources::Stores`, or `Engine::stores_mut` |
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
+| Save a game and load it again | `persistence::{save, load, write_file}` |
 | Describe resources and recipes in files | `content::Catalog` |
 | Compute with mass, power or energy | `units::{Mass, Power, Energy}` |
 | Show texts in several languages | `localization::Translations` |
 
-**Not available yet:** saved games, scenarios, transport, money, agents, heat, wear of machines, net requirements of an order. Do not look for them in the code, and do not assume they exist. The roadmap is in the README.
+**Not available yet:** scenarios, transport, money, agents, heat, wear of machines, net requirements of an order. Do not look for them in the code, and do not assume they exist. The roadmap is in the README.
 
 ## Rules to know
 
@@ -121,7 +122,7 @@ stores.transfer(Line::new(shelf, chair, 1), shop).unwrap();
 assert_eq!(stores.balance(shop, chair).unwrap().total, 1);
 ```
 
-`check` tells you whether `reserve` would succeed, without changing anything. To read the state, use `balance` (with `free` and `room`) and `pending`, the number of open jobs.
+`check` tells you whether `reserve` would succeed, without changing anything. `holds` tells you whether an open job concerns exactly the given lines. To read the state, use `balance` (with `free` and `room`) and `pending`, the number of open jobs.
 
 Room freed by the inputs does not count for the outputs: the inputs are still there during the job.
 
@@ -160,7 +161,7 @@ let errors = Catalog::load([("bad.toml", "schema_version = 1\ncolour = 2")]).unw
 assert_eq!(errors[0].to_string(), "bad.toml:2: colour: unknown field");
 ```
 
-A recipe may use resources of another file. `power_w` is optional. `resources` and `recipes` list every definition in the order of the keys. A `ResourceId` may change when the content changes. Save the keys, never the identifiers.
+A recipe may use resources of another file. `power_w` is optional. `resources` and `recipes` list every definition in the order of the keys. A `ResourceId` may change when the content changes. In your own files, save the keys, never these identifiers.
 
 ## Run machines
 
@@ -215,20 +216,59 @@ engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap()
 - To share one tool or one worker between machines, make it a resource: each recipe takes 1 and gives 1 back. Give it a capacity of one more than the number you own, because the tool is still there while its return is promised.
 - `set_energy_budget` limits the total energy since the start. A cycle starts only if the whole cycle fits. `power_used` gives the power taken now.
 
+## Save and load
+
+`save` turns the whole engine into one TOML text, between two advances. `load` checks everything and gives back an engine that continues exactly as the first one would have. Your own state goes in the same file, as a text in the format you like.
+
+```rust
+use simwright::content::Catalog;
+use simwright::engine::{Engine, Event, SimDuration, SimTime};
+use simwright::persistence::{Error, load, save};
+
+let text = "schema_version = 1\n[[resources]]\nid = \"shop:wood\"\nunit = \"piece\"";
+let catalog = Catalog::load([("shop.toml", text)]).unwrap();
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let shelf = engine.stores_mut().add_inventory().unwrap();
+let wood = catalog.resource_id("shop:wood").unwrap();
+engine.stores_mut().open(shelf, wood, 100, 10).unwrap();
+let arrival = engine.schedule(SimTime(160)).unwrap();
+engine.run_until(SimTime(155), |_, _| {}).unwrap();
+
+let saved = save(&engine, &catalog, "player = \"Ada\"").unwrap();
+let mut loaded = load(&saved, &catalog).unwrap();
+assert_eq!(loaded.engine, engine);
+assert_eq!(loaded.application, "player = \"Ada\"");
+
+let mut seen = Vec::new();
+loaded.engine.run_until(SimTime(500), |date, event| seen.push((date, event))).unwrap();
+assert_eq!(seen, [(SimTime(160), Event::Due(arrival))]);
+
+// A damaged file is refused. The game in progress is not touched.
+assert!(matches!(load(&saved[..saved.len() / 2], &catalog), Err(Error::Invalid(_))));
+```
+
+- To write the file, use `write_file(path, &text)`: if it fails, the previous save is still there. Read it yourself with `std::fs::read_to_string`.
+- Every resource in use must be in the catalogue. The save keeps the keys, so you can add resources later. Removing or renaming one that is in use, or changing its unit, is refused with its key.
+- Machines keep the recipe they had when you saved, even if the file of recipes has changed.
+- `MachineId`, `InventoryId`, `AppointmentId` and the other identifiers stay valid. They implement the `serde` traits, so you can store them in your own state.
+- Events are not kept. If you need a history, record the events and your dated commands yourself.
+- To keep a state in memory only, clone the engine. `resources` lists the resources in use, and `renumber_resources` changes their identifiers; `load` already does it for you. `visit_resources` is the same tool for `Stores` and `Refusal`.
+
 ## Show texts in several languages
 
 Write one TOML file per language and include it in your program. Add the files of the engine, so that its errors are translated too.
 
 ```rust
 use simwright::localization::{Translations, requested_language};
-use simwright::{engine, industry, resources};
+use simwright::{engine, industry, persistence, resources};
 
 let en = "schema_version = 1\nlocale = \"en\"\n[messages]\n\"stock.left\" = \"Left: {count}\"";
 let fr = "schema_version = 1\nlocale = \"fr\"\n[messages]\n\"stock.left\" = \"Reste : {count}\"";
 let files = [en, fr].into_iter()
     .chain(engine::LOCALES.iter().copied())
     .chain(resources::LOCALES.iter().copied())
-    .chain(industry::LOCALES.iter().copied());
+    .chain(industry::LOCALES.iter().copied())
+    .chain(persistence::LOCALES.iter().copied());
 let texts = Translations::new("en", files).unwrap();
 assert!(texts.problems().is_empty()); // put this line in one of your tests
 

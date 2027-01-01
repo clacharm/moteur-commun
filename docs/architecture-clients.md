@@ -67,7 +67,7 @@ Ni les entrées, ni le rendu, ni les éditeurs ne reçoivent un accès mutable a
   période. Une désactivation conserve la cadence.
 - Le rappel reçoit la date et le fait. Il peut alimenter un journal local de test.
   Il ne peut pas emprunter de nouveau le moteur en écriture.
-  La sauvegarde reste à faire.
+  La sauvegarde est livrée par sim_persistence.
 
 ## 3. Registre des demandes d’évolution
 

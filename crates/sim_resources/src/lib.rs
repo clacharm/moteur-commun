@@ -20,6 +20,7 @@
 //! assert_eq!(stores.balance(shelf, chair).unwrap().total, 1);
 //! ```
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -30,20 +31,21 @@ pub const LOCALES: &[&str] = &[
 ];
 
 /// Ressource définie par l'application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ResourceId(pub u64);
 
 /// Lieu de stockage. Un identifiant n'est jamais réutilisé.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct InventoryId(u64);
 
 /// Engagement en cours. Un identifiant n'est jamais réutilisé.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ReservationId(u64);
 
 /// Quantité d'une ressource dans un lieu, en unités entières de cette ressource :
 /// des pièces, ou des quanta de masse (`sim_units::Mass::in_quanta`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Line {
     /// Lieu de stockage.
     pub inventory: InventoryId,
@@ -91,7 +93,7 @@ impl Balance {
 }
 
 /// Refus. Aucun stock n'a changé.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal {
     /// Ce lieu n'existe pas.
     UnknownInventory(InventoryId),
@@ -138,6 +140,21 @@ impl Refusal {
             Self::Overflow => "resources.refusal.overflow",
         }
     }
+
+    /// Présente chaque ressource citée, pour la lire ou la renuméroter.
+    pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        match self {
+            Self::NotStored(_, resource) | Self::AlreadyStored(_, resource) => visit(resource),
+            Self::NotEnoughStock { needed, .. } | Self::NotEnoughRoom { needed, .. } => {
+                visit(&mut needed.resource);
+            }
+            Self::UnknownInventory(_)
+            | Self::UnknownReservation(_)
+            | Self::ZeroAmount
+            | Self::SameInventory
+            | Self::Overflow => {}
+        }
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -156,8 +173,94 @@ struct Reservation {
     outputs: BTreeMap<Slot, u64>,
 }
 
+/// Forme enregistrée. Les parts réservées et promises se déduisent des travaux :
+/// elles sont recalculées, et vérifiées, à la lecture.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoresImage {
+    inventories: u64,
+    next_reservation: u64,
+    slots: Vec<SlotImage>,
+    reservations: Vec<ReservationImage>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotImage {
+    inventory: InventoryId,
+    resource: ResourceId,
+    capacity: u64,
+    total: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationImage {
+    id: ReservationId,
+    inputs: Vec<Line>,
+    outputs: Vec<Line>,
+}
+
+impl From<Stores> for StoresImage {
+    fn from(stores: Stores) -> Self {
+        let lines = |amounts: BTreeMap<Slot, u64>| {
+            amounts
+                .into_iter()
+                .map(|((inventory, resource), amount)| Line::new(inventory, resource, amount))
+                .collect()
+        };
+        Self {
+            inventories: stores.inventories,
+            next_reservation: stores.next_reservation,
+            slots: stores
+                .slots
+                .into_iter()
+                .map(|((inventory, resource), balance)| SlotImage {
+                    inventory,
+                    resource,
+                    capacity: balance.capacity,
+                    total: balance.total,
+                })
+                .collect(),
+            reservations: stores
+                .reservations
+                .into_iter()
+                .map(|(id, job)| ReservationImage {
+                    id,
+                    inputs: lines(job.inputs),
+                    outputs: lines(job.outputs),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl TryFrom<StoresImage> for Stores {
+    type Error = Refusal;
+
+    fn try_from(image: StoresImage) -> Result<Self, Refusal> {
+        let mut stores = Self {
+            inventories: image.inventories,
+            next_reservation: image.next_reservation,
+            ..Self::default()
+        };
+        for slot in image.slots {
+            stores.open(slot.inventory, slot.resource, slot.capacity, slot.total)?;
+        }
+        for saved in image.reservations {
+            if saved.id.0 >= stores.next_reservation || stores.reservations.contains_key(&saved.id) {
+                return Err(Refusal::UnknownReservation(saved.id));
+            }
+            let job = stores.plan(&saved.inputs, &saved.outputs)?;
+            stores.engage(saved.id, job);
+        }
+        Ok(stores)
+    }
+}
+
 /// Tous les stocks d'un monde. L'ordre interne ne dépend que des identifiants.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StoresImage", into = "StoresImage")]
 pub struct Stores {
     inventories: u64,
     slots: BTreeMap<Slot, Balance>,
@@ -256,10 +359,32 @@ impl Stores {
 
         // Tout est vérifié : plus aucun refus à partir d'ici.
         self.next_reservation = next;
+        self.engage(id, job);
+        Ok(id)
+    }
+
+    /// Inscrit un travail déjà vérifié par `plan`.
+    fn engage(&mut self, id: ReservationId, job: Reservation) {
         self.update(&job.inputs, |balance, amount| balance.reserved += amount);
         self.update(&job.outputs, |balance, amount| balance.promised += amount);
         self.reservations.insert(id, job);
-        Ok(id)
+    }
+
+    /// Indique si un engagement en cours porte exactement sur ces lignes.
+    pub fn holds(&self, id: ReservationId, inputs: &[Line], outputs: &[Line]) -> bool {
+        self.reservations.get(&id).is_some_and(|job| {
+            group(inputs).as_ref() == Ok(&job.inputs) && group(outputs).as_ref() == Ok(&job.outputs)
+        })
+    }
+
+    /// Présente chaque ressource citée, pour la lire ou la renuméroter. Deux
+    /// ressources différentes doivent le rester : sinon, leurs stocks se remplacent.
+    pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        renumber(&mut self.slots, visit);
+        for job in self.reservations.values_mut() {
+            renumber(&mut job.inputs, visit);
+            renumber(&mut job.outputs, visit);
+        }
     }
 
     /// Termine un travail : consomme les entrées et fait apparaître les sorties.
@@ -354,6 +479,16 @@ impl Stores {
             }
         }
     }
+}
+
+fn renumber<T>(map: &mut BTreeMap<Slot, T>, visit: &mut dyn FnMut(&mut ResourceId)) {
+    *map = std::mem::take(map)
+        .into_iter()
+        .map(|((inventory, mut resource), value)| {
+            visit(&mut resource);
+            ((inventory, resource), value)
+        })
+        .collect();
 }
 
 fn group(lines: &[Line]) -> Result<BTreeMap<Slot, u64>, Refusal> {

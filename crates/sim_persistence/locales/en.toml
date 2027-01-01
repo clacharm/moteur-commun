@@ -1,0 +1,11 @@
+# Keep the keys on the left and the {names} in braces. Translate the text on the right.
+schema_version = 1
+locale = "en"
+
+[messages]
+"persistence.error.version" = "this save was made by another version of the program"
+"persistence.error.invalid" = "this save is damaged or incomplete"
+"persistence.error.unknown_resource" = "this save uses a resource that no longer exists"
+"persistence.error.changed_resource" = "the unit of a resource has changed since this save"
+"persistence.error.unnamed_resource" = "a resource in use is not in the catalogue"
+"persistence.error.write" = "this state cannot be written"

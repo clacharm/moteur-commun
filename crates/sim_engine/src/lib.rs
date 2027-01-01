@@ -9,10 +9,11 @@
 //! assert_eq!(count, 30);
 //! ```
 
-use sim_core::{Phase, Scheduler};
+use serde::{Deserialize, Serialize};
+use sim_core::{Key, Phase, Scheduler};
 pub use sim_core::{Sequence, SimDuration, SimTime};
 use sim_industry::{Blocked, Change, Factory, MachineId, Recipe, Status};
-use sim_resources::{InventoryId, Line, Refusal, Stores};
+use sim_resources::{InventoryId, Line, Refusal, ResourceId, Stores};
 use sim_units::{Energy, Power};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,15 +21,15 @@ use std::{
 };
 
 /// Identifiant stable fourni par le scénario.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SystemId(pub u64);
 
 /// Rendez-vous unique. Un identifiant n'est jamais réutilisé.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AppointmentId(u64);
 
 /// Demande appliquée avant les calculs périodiques de la même date.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Active ou suspend les appels sans décaler leur calendrier.
     SetEnabled(SystemId, bool),
@@ -122,22 +123,151 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-#[derive(Debug)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Action {
     Apply(Command),
     Update(SystemId),
     Meet(AppointmentId),
 }
 
-#[derive(Debug)]
+impl Action {
+    /// Étape et identifiant qui fixent sa place à une date.
+    fn rank(self) -> (Phase, u64) {
+        match self {
+            Self::Apply(_) => (Phase::Command, 0),
+            Self::Update(id) => (Phase::System, id.0),
+            Self::Meet(id) => (Phase::Completion, id.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct System {
     period: SimDuration,
     enabled: bool,
 }
 
+/// Forme enregistrée d'une simulation, toujours prise après une date clôturée.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EngineImage {
+    now: SimTime,
+    step_size: SimDuration,
+    paused: bool,
+    numerator: NonZeroU32,
+    denominator: NonZeroU32,
+    remainder: u64,
+    changed: bool,
+    next_sequence: u64,
+    next_appointment: u64,
+    appointments: BTreeSet<AppointmentId>,
+    systems: Vec<SystemImage>,
+    agenda: Vec<EntryImage>,
+    stores: Stores,
+    factory: Factory,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SystemImage {
+    id: SystemId,
+    period: SimDuration,
+    enabled: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryImage {
+    at: SimTime,
+    sequence: Sequence,
+    action: Action,
+}
+
+impl From<Engine> for EngineImage {
+    fn from(engine: Engine) -> Self {
+        Self {
+            now: engine.now,
+            step_size: engine.step_size,
+            paused: engine.paused,
+            numerator: engine.numerator,
+            denominator: engine.denominator,
+            remainder: engine.remainder,
+            changed: engine.changed,
+            next_sequence: engine.agenda.next_sequence(),
+            next_appointment: engine.next_appointment,
+            appointments: engine.appointments,
+            systems: engine
+                .systems
+                .into_iter()
+                .map(|(id, System { period, enabled })| SystemImage { id, period, enabled })
+                .collect(),
+            agenda: engine
+                .agenda
+                .entries()
+                .map(|(key, action)| EntryImage {
+                    at: key.at,
+                    sequence: key.sequence,
+                    action: *action,
+                })
+                .collect(),
+            stores: engine.stores,
+            factory: engine.factory,
+        }
+    }
+}
+
+impl TryFrom<EngineImage> for Engine {
+    type Error = &'static str;
+
+    fn try_from(image: EngineImage) -> Result<Self, &'static str> {
+        let entries = image
+            .agenda
+            .into_iter()
+            .map(|EntryImage { at, sequence, action }| {
+                let (phase, id) = action.rank();
+                let key = Key {
+                    at,
+                    phase,
+                    priority: 0,
+                    id,
+                    sequence,
+                };
+                (key, action)
+            });
+        let mut systems = BTreeMap::new();
+        for SystemImage { id, period, enabled } in image.systems {
+            if systems.insert(id, System { period, enabled }).is_some() {
+                return Err("two systems have the same identifier");
+            }
+        }
+        let engine = Self {
+            now: image.now,
+            step_size: image.step_size,
+            paused: image.paused,
+            numerator: image.numerator,
+            denominator: image.denominator,
+            remainder: image.remainder,
+            systems,
+            agenda: Scheduler::restore(image.next_sequence, entries)
+                .ok_or("a sequence number is repeated or too large")?,
+            appointments: image.appointments,
+            next_appointment: image.next_appointment,
+            stores: image.stores,
+            factory: image.factory,
+            changed: image.changed,
+        };
+        engine.verify()?;
+        Ok(engine)
+    }
+}
+
 /// Simulation initialement en marche, à vitesse réelle. Les événements sont
 /// transmis au fil de l'exécution sans conserver un historique en mémoire.
-#[derive(Debug)]
+///
+/// Une copie (`clone`) est une image complète et indépendante. Pour un fichier,
+/// utiliser `sim_persistence`. Toute lecture par serde vérifie la cohérence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "EngineImage", into = "EngineImage")]
 pub struct Engine {
     now: SimTime,
     step_size: SimDuration,
@@ -332,6 +462,87 @@ impl Engine {
     /// Énergie consommée jusqu'à la date courante.
     pub fn energy_used(&self) -> Energy {
         self.factory.energy_used(self.now)
+    }
+
+    /// Ressources citées par les stocks, les machines et les commandes en attente.
+    pub fn resources(&self) -> BTreeSet<ResourceId> {
+        let mut found = BTreeSet::new();
+        self.clone().visit_resources(&mut |resource| {
+            found.insert(*resource);
+        });
+        found
+    }
+
+    /// Remplace les identifiants des ressources, quand le catalogue a changé.
+    /// Renvoie `false`, sans rien changer, si une ressource citée est absente de
+    /// la table ou si deux ressources recevraient le même identifiant.
+    pub fn renumber_resources(&mut self, table: &BTreeMap<ResourceId, ResourceId>) -> bool {
+        let used = self.resources();
+        let targets: BTreeSet<_> = used.iter().filter_map(|id| table.get(id)).collect();
+        if targets.len() != used.len() {
+            return false;
+        }
+        self.visit_resources(&mut |resource| {
+            if let Some(new) = table.get(resource) {
+                *resource = *new;
+            }
+        });
+        true
+    }
+
+    fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        self.stores.visit_resources(visit);
+        self.factory.visit_resources(visit);
+        for action in self.agenda.actions_mut() {
+            if let Action::Apply(Command::Transfer(line, _)) = action {
+                visit(&mut line.resource);
+            }
+        }
+    }
+
+    /// Cohérence entre les parties d'une image lue.
+    fn verify(&self) -> Result<(), &'static str> {
+        if self.remainder >= u64::from(self.denominator.get()) {
+            return Err("the time remainder is too large");
+        }
+        if !self.factory.agrees_with(self.now, &self.stores) {
+            return Err("a running cycle does not match the date or its reservation");
+        }
+        let (mut updates, mut meetings) = (BTreeSet::new(), BTreeSet::new());
+        for (key, action) in self.agenda.entries() {
+            if key.at <= self.now {
+                return Err("the agenda contains a closed date");
+            }
+            let valid = match *action {
+                Action::Apply(Command::SetEnabled(id, _)) => self.systems.contains_key(&id),
+                Action::Apply(Command::SetMachine(id, _)) => self.factory.status(id).is_some(),
+                Action::Apply(Command::Transfer(..)) => true,
+                Action::Update(id) => {
+                    updates.insert(id)
+                        && self.systems.get(&id).is_some_and(|system| {
+                            self.now
+                                .checked_add(system.period)
+                                .is_none_or(|last| key.at <= last)
+                        })
+                }
+                Action::Meet(id) => id.0 < self.next_appointment && meetings.insert(id),
+            };
+            if !valid {
+                return Err("the agenda contains an unknown or repeated target");
+            }
+        }
+        if !self.appointments.is_subset(&meetings) {
+            return Err("an appointment is missing from the agenda");
+        }
+        // Un système ne perd son rendez-vous qu'aux limites du calcul.
+        let lost = self
+            .systems
+            .iter()
+            .any(|(id, system)| !updates.contains(id) && self.now.checked_add(system.period).is_some());
+        if lost && self.agenda.next_sequence() != u64::MAX {
+            return Err("a periodic system is missing from the agenda");
+        }
+        Ok(())
     }
 
     /// Avance en pause d'un seul pas de référence.

@@ -292,6 +292,14 @@ toml 1.2.3. Ce relevé sert à l’étude. Avant chaque ajout, relever les publi
 et l’activité de maintenance, vérifier licence et dépendances transitives avec
 cargo-deny, tester la version minimale de Rust et consigner la décision.
 
+**Décision du 1er janvier 2027, sauvegardes.** Les entiers larges restent des entiers TOML :
+toml 1.2.3 écrit et relit exactement u64 et u128, les chaînes décimales prévues plus haut sont
+inutiles. Un outil limité à 63 bits ne lira pas ces fichiers. Ne sont enregistrées que les données
+qui ne se recalculent pas : réservations, puissance prise, énergie engagée et dates de fin sont
+reconstruites puis vérifiées. Une table finale révèle un fichier tronqué. Le journal des
+événements et des commandes reste à la charge de l’application, le rejeu n’est pas livré.
+Une seule version de format existe, donc aucune migration n’est encore écrite.
+
 ## 7. Essais de réception du prototype
 
 Hypothèses proposées : une machine alimentée dès t = 0, aucune perte, sortie
