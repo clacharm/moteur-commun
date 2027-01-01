@@ -320,3 +320,38 @@ fn a_space_too_small_for_its_content_is_refused() {
         Refusal::UnknownInventory(hold)
     );
 }
+
+#[test]
+fn grouped_transfers_are_all_done_or_none() {
+    let (mut stores, dock, hold) = world(100, 50);
+    stores.transfer(Line::new(dock, WOOD, 20), hold).unwrap();
+    stores.limit_space(hold, 20).unwrap();
+    let job = stores.reserve(&[], &[Line::new(dock, CHAIR, 8)]).unwrap();
+    stores.complete(job).unwrap();
+    let (unload, load) = (
+        (Line::new(hold, WOOD, 8), dock),
+        (Line::new(dock, CHAIR, 8), hold),
+    );
+    // La soute est pleine : il faut décharger avant de charger.
+    assert!(matches!(
+        refused(&mut stores, |s| s.transfer_all(&[load, unload])),
+        Refusal::NotEnoughSpace {
+            needed: 8,
+            free: 0,
+            ..
+        }
+    ));
+    // Le dernier refus annule les deux premiers transferts.
+    let missing = (Line::new(dock, CHAIR, 1), hold);
+    assert!(matches!(
+        refused(&mut stores, |s| s.transfer_all(&[unload, load, missing])),
+        Refusal::NotEnoughStock { free: 0, .. }
+    ));
+    stores.transfer_all(&[unload, load]).unwrap();
+    assert_eq!(stores.balance(hold, WOOD).unwrap().total, 12);
+    assert_eq!(stores.balance(hold, CHAIR).unwrap().total, 8);
+    assert_eq!(stores.space(hold).unwrap().free(), 0);
+    let before = stores.clone();
+    stores.transfer_all(&[]).unwrap();
+    assert_eq!(stores, before);
+}

@@ -577,13 +577,37 @@ impl Stores {
         self.check_stock(source, from.amount)?;
         self.check_room(target, from.amount)?;
         self.check_space(&BTreeMap::from([(target, from.amount)]))?;
-        self.update(&BTreeMap::from([(source, from.amount)]), |balance, amount| {
+        self.shift(source, target, from.amount);
+        Ok(())
+    }
+
+    /// Fait plusieurs transferts dans l'ordre donné, tous ou aucun. Chacun profite de
+    /// la place et des quantités libérées par les précédents : pour échanger deux
+    /// cargaisons, décharger d'abord.
+    ///
+    /// # Errors
+    /// Rend le premier refus, calculé après les transferts qui le précèdent. Rien
+    /// n'est alors déplacé.
+    pub fn transfer_all(&mut self, moves: &[(Line, InventoryId)]) -> Result<(), Refusal> {
+        for (index, &(line, to)) in moves.iter().enumerate() {
+            if let Err(refusal) = self.transfer(line, to) {
+                // Le chemin inverse ramène à des états déjà acceptés : aucun contrôle utile.
+                for &(line, to) in moves[..index].iter().rev() {
+                    self.shift((to, line.resource), (line.inventory, line.resource), line.amount);
+                }
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
+    fn shift(&mut self, source: Slot, target: Slot, amount: u64) {
+        self.update(&BTreeMap::from([(source, amount)]), |balance, amount| {
             balance.total -= amount;
         });
-        self.update(&BTreeMap::from([(target, from.amount)]), |balance, amount| {
+        self.update(&BTreeMap::from([(target, amount)]), |balance, amount| {
             balance.total += amount;
         });
-        Ok(())
     }
 
     fn find(&self, (inventory, resource): Slot) -> Result<&Balance, Refusal> {

@@ -27,6 +27,12 @@ pub mod reader;
 
 use reader::{Reader, integer, is_key, is_name, join};
 
+/// Textes des erreurs de contenu, un fichier par langue, pour `sim_localization`.
+pub const LOCALES: &[&str] = &[
+    include_str!("../locales/en.toml"),
+    include_str!("../locales/fr.toml"),
+];
+
 /// Version du format des fichiers de contenu et de scénario.
 pub const SCHEMA_VERSION: u64 = 1;
 
@@ -99,6 +105,53 @@ pub enum Problem {
         /// Ligne de la première définition.
         line: usize,
     },
+}
+
+impl Problem {
+    /// Clé du texte à afficher à l'utilisateur, présente dans [`LOCALES`]. Ce texte
+    /// attend un paramètre `detail`, sauf pour un champ absent ou inconnu.
+    /// [`Diagnostic::translate`] le fournit.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Syntax(_) => "content.problem.syntax",
+            Self::Missing => "content.problem.missing",
+            Self::Unknown => "content.problem.unknown",
+            Self::Expected(_) => "content.problem.expected",
+            Self::UnknownResource(_) => "content.problem.unknown_resource",
+            Self::NotFound(_) => "content.problem.not_found",
+            Self::Duplicate { .. } => "content.problem.duplicate",
+        }
+    }
+}
+
+impl Diagnostic {
+    /// Erreur complète dans une autre langue, avec sa position. `text` donne le texte
+    /// d'une clé, par exemple avec `Translations::text`.
+    ///
+    /// La phrase de [`Problem::Expected`] est elle-même une clé : une application peut
+    /// traduire les siennes dans ses fichiers de langue. Sans traduction, elle reste
+    /// telle quelle. Le détail d'une erreur de syntaxe reste en anglais.
+    pub fn translate(&self, text: impl Fn(&str, &[(&str, &dyn fmt::Display)]) -> String) -> String {
+        let detail = match &self.problem {
+            Problem::Missing | Problem::Unknown => String::new(),
+            Problem::Expected(what) => text(what, &[]),
+            Problem::Syntax(detail) | Problem::UnknownResource(detail) | Problem::NotFound(detail) => {
+                detail.clone()
+            }
+            Problem::Duplicate { file, line } => format!("{file}:{line}"),
+        };
+        let problem = text(self.problem.key(), &[("detail", &detail)]);
+        self.located(&problem)
+    }
+
+    fn located(&self, problem: &str) -> String {
+        let Self { file, line, path, .. } = self;
+        if path.is_empty() {
+            format!("{file}:{line}: {problem}")
+        } else {
+            format!("{file}:{line}: {path}: {problem}")
+        }
+    }
 }
 
 impl fmt::Display for Diagnostic {

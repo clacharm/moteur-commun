@@ -183,6 +183,30 @@ let errors = Catalog::load([("bad.toml", "schema_version = 1\ncolour = 2")]).unw
 assert_eq!(errors[0].to_string(), "bad.toml:2: colour: unknown field");
 ```
 
+To read a file format of your own, with the same errors, use `content::reader::Reader`:
+
+```rust
+use simwright::content::reader::{Reader, is_key};
+
+/// Key and thrust of a ship.
+fn read_ship(file: &str, text: &str) -> Result<(String, u64), Vec<simwright::content::Diagnostic>> {
+    let mut problems = Vec::new();
+    let mut reader = Reader::new(file, text, &mut problems);
+    let ship = reader.root().and_then(|root| {
+        reader.only(&root, "", &["schema_version", "id", "thrust_n"]);
+        let id = reader.text(&root, 0, "", "id", is_key, "a key such as \"space:tug\"");
+        let thrust = reader.number(&root, 0, "", "thrust_n", |value| (value > 0).then_some(value));
+        Some((id?, thrust?))
+    });
+    ship.filter(|_| problems.is_empty()).ok_or(problems)
+}
+
+let text = "schema_version = 1\nid = \"space:tug\"\nthrust_n = 500";
+assert_eq!(read_ship("tug.toml", text).unwrap().1, 500);
+let errors = read_ship("tug.toml", &text.replace("500", "0")).unwrap_err();
+assert_eq!(errors[0].to_string(), "tug.toml:3: thrust_n: expected a whole number within limits");
+```
+
 A recipe may use resources of another file. `power_w` is optional. `resources` and `recipes` list every definition in the order of the keys. A `ResourceId` may change when the content changes. In your own files, save the keys, never these identifiers.
 
 ## Run machines
@@ -233,7 +257,7 @@ engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap()
 - At one date, the order is: cycles that end, appointments, commands, periodic systems, then cycles that start. Machines go by priority, the smallest number first, then in the order you added them: the first one gets the last piece.
 - Inputs are reserved at the start and leave the stock at the end, when the outputs appear.
 - `Event::Blocked` comes once for each cause. A new delivery or a finished cycle wakes the machine by itself.
-- During the simulation, move goods with `Command::Transfer`: it is dated, so a replay gives the same result. It answers with `Event::Transferred` or `Event::Refused`.
+- During the simulation, move goods with `Command::Transfer`: it is dated, so a replay gives the same result. It answers with `Event::Transferred` or `Event::Refused`. For several goods at once, or an exchange, use `Command::TransferAll(vec![(line, to), ...])`: all the moves are done in the order given, or none. Each one may use the space freed by the ones before it, so unload first. `Stores::transfer_all` does the same between two runs.
 - `set_cycles(machine, Some(8))` makes a machine stop after 8 more cycles; its status is then `Done`.
 - To change the orders during the simulation, send `Command::SetPriority(machine, 2)` or `Command::SetCycles { machine, cycles: Some(8) }`. They are dated, and a cycle in progress always ends. They answer with `Event::PriorityChanged` or `Event::CyclesChanged`. Every machine starts with priority 0; `set_priority` changes it before the start.
 - By default, a blocked machine keeps nothing: a machine that comes after it may take the pieces it waits for. `set_keep_inputs(machine, true)`, or the dated `Command::SetKeepInputs(machine, true)`, makes it keep the free inputs that its next cycle consumes. The event is `Event::KeepInputsChanged`.
@@ -298,7 +322,7 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority` and `keep_inputs` for a machine, `quantity` for a stock (0 by default).
 - Errors have the same form as those of the content files. An unknown field is an error.
@@ -352,7 +376,7 @@ Write one TOML file per language and include it in your program. Add the files o
 
 ```rust
 use simwright::localization::{Translations, requested_language};
-use simwright::{engine, industry, persistence, resources};
+use simwright::{content, engine, industry, persistence, resources, scenario};
 
 let en = "schema_version = 1\nlocale = \"en\"\n[messages]\n\"stock.left\" = \"Left: {count}\"";
 let fr = "schema_version = 1\nlocale = \"fr\"\n[messages]\n\"stock.left\" = \"Reste : {count}\"";
@@ -360,7 +384,9 @@ let files = [en, fr].into_iter()
     .chain(engine::LOCALES.iter().copied())
     .chain(resources::LOCALES.iter().copied())
     .chain(industry::LOCALES.iter().copied())
-    .chain(persistence::LOCALES.iter().copied());
+    .chain(persistence::LOCALES.iter().copied())
+    .chain(content::LOCALES.iter().copied())
+    .chain(scenario::LOCALES.iter().copied());
 let texts = Translations::new("en", files).unwrap();
 assert!(texts.problems().is_empty()); // put this line in one of your tests
 
@@ -370,7 +396,14 @@ let _language = texts.choose(&request);
 
 assert_eq!(texts.text("fr", "stock.left", &[("count", &3)]), "Reste : 3");
 assert_eq!(texts.text("fr", engine::Error::UnknownSystem.key(), &[]), "système inconnu");
+
+// Errors in content and scenario files: `translate` gives the whole line.
+let errors = content::Catalog::load([("bad.toml", "schema_version = 1\ncolour = 2")]).unwrap_err();
+let line = errors[0].translate(|key, arguments| texts.text("fr", key, arguments));
+assert_eq!(line, "bad.toml:2: colour: champ inconnu");
 ```
+
+`Problem::key` gives the key of one problem. The phrase in `Problem::Expected` is also a key: to translate the phrases of your own file formats, add them to your language files.
 
 ## When something is missing
 

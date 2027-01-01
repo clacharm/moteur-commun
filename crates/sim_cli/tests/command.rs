@@ -233,7 +233,12 @@ fn check_reports_every_error_and_fails() {
     assert!(!success && output.is_empty());
     assert_eq!(
         errors,
-        format!("{content}:14: recipes[0].duration_seconds: expected a whole number within limits\n")
+        format!("{content}:14: recipes[0].duration_seconds: attendu : un nombre entier dans les limites\n")
+    );
+    let (_, _, errors) = run(&["check", "--content", &content, "--lang", "en"]);
+    assert!(
+        errors.ends_with("duration_seconds: expected a whole number within limits\n"),
+        "{errors}"
     );
     let scenario = folder.write("s.toml", "schema_version = 1\ncolour = 1");
     let (success, _, errors) = run(&["check", &scenario, "--content", CONTENT]);

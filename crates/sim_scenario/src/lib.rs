@@ -16,6 +16,13 @@ use toml::de::DeTable;
 
 const KEY: &str = "a key such as \"workshop:plank\"";
 
+/// Textes des erreurs propres aux scénarios, un fichier par langue, pour
+/// `sim_localization`. S'ajoutent à ceux de `sim_content`.
+pub const LOCALES: &[&str] = &[
+    include_str!("../locales/en.toml"),
+    include_str!("../locales/fr.toml"),
+];
+
 /// Clés du scénario et identifiants correspondants dans le moteur. Ils restent
 /// valables après une sauvegarde : l'application peut les garder dans son état.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,10 +306,34 @@ impl Builder<'_> {
         Some(Command::SetPriority(machine?, value?))
     }
 
+    /// Une table, ou une liste de tables pour plusieurs transferts faits ensemble.
     fn transfer(&mut self, item: Item<'_>) -> Option<Command> {
-        let path = &join(item.path, "transfer");
-        let item = self.details(item, "transfer", path)?;
-        let Item { table, at, .. } = item;
+        let count = item
+            .table
+            .get("transfer")?
+            .get_ref()
+            .as_array()
+            .map(|list| list.len());
+        let Some(count) = count else {
+            let path = &join(item.path, "transfer");
+            let item = self.details(item, "transfer", path)?;
+            let (line, to) = self.goods(item)?;
+            return Some(Command::Transfer(line, to));
+        };
+        if count == 0 {
+            self.expected(item, "transfer", "at least one transfer");
+        }
+        let tables = self.reader.tables(item.table, item.path, "transfer");
+        let moves: Vec<_> = tables
+            .iter()
+            .filter_map(|(at, path, table)| self.goods(Item { table, at: *at, path }))
+            .collect();
+        // Une ligne refusée a déjà son erreur.
+        (count > 0 && moves.len() == count).then_some(Command::TransferAll(moves))
+    }
+
+    fn goods(&mut self, item: Item<'_>) -> Option<(Line, InventoryId)> {
+        let Item { table, at, path } = item;
         self.reader
             .only(table, path, &["resource", "quantity", "from", "to"]);
         let resource = self.resource(item);
@@ -314,7 +345,7 @@ impl Builder<'_> {
         if from.is_some() && from == to {
             self.expected(item, "to", "another inventory than the source");
         }
-        Some(Command::Transfer(Line::new(from?, resource?, quantity?), to?))
+        Some((Line::new(from?, resource?, quantity?), to?))
     }
 
     /// Enregistre une clé, ou signale qu'elle existe déjà.

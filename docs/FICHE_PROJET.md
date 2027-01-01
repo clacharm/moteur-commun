@@ -5,7 +5,7 @@ categorie: outil
 etat: en développement
 niveau: 3
 version: 0.1.0
-prochaine_etape: demandes des applications (besoins nets, transfert de plusieurs ressources, journal de rejeu), puis phase 6.
+prochaine_etape: demandes des applications (journal de rejeu, besoins nets), puis phase 6.
 verifie_le: 2027-01-01
 ---
 

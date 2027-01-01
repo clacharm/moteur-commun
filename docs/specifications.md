@@ -301,6 +301,12 @@ reconstruites puis vérifiées. Une table finale révèle un fichier tronqué. L
 Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec une priorité nulle. Le format 3 ajoute la place
 commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dans les formats précédents.
 
+Le format 5 ajoute la commande de plusieurs transferts.
+
+**Décision du 1er janvier 2027, transferts groupés.** Ils se font dans l’ordre donné, tous ou aucun, avec un
+seul événement. Chacun profite de la place libérée par les précédents, contrairement à un travail réservé :
+le déplacement est immédiat, donc un échange dans une soute pleine reste possible.
+
 **Décision du 1er janvier 2027, pièces gardées.** Une machine bloquée peut garder les entrées libres que
 son prochain cycle consommera. Ce n’est pas une réservation : à chaque examen, les machines passent dans
 l’ordre et chacune met de côté sa part pour les suivantes. Deux machines ne peuvent donc pas se bloquer

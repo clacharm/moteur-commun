@@ -1,0 +1,20 @@
+# Keep the keys on the left and the {names} in braces. Translate the text on the right.
+# A key may be an English phrase: it follows "expected".
+schema_version = 1
+locale = "en"
+
+[messages]
+"content.problem.syntax" = "invalid TOML: {detail}"
+"content.problem.missing" = "missing field"
+"content.problem.unknown" = "unknown field"
+"content.problem.expected" = "expected {detail}"
+"content.problem.unknown_resource" = 'no resource is called "{detail}"'
+"content.problem.not_found" = 'nothing of this kind is called "{detail}"'
+"content.problem.duplicate" = "already defined in {detail}"
+'a key such as "workshop:plank"' = 'a key such as "workshop:plank"'
+'a name such as "piece"' = 'a name such as "piece"'
+"a table" = "a table"
+"a list of tables" = "a list of tables"
+"a whole number within limits" = "a whole number within limits"
+"a whole number, 1 or more" = "a whole number, 1 or more"
+"the supported version, 1" = "the supported version, 1"

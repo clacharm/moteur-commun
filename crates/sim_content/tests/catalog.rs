@@ -1,7 +1,10 @@
 //! Lecture des fichiers de contenu et diagnostics.
 #![allow(clippy::unwrap_used)]
 
-use sim_content::{Catalog, Measure};
+use std::fmt::Display;
+
+use sim_content::{Catalog, Diagnostic, LOCALES, Measure, Problem};
+use sim_localization::Translations;
 use sim_resources::{Line, Stores};
 use sim_units::Mass;
 
@@ -9,8 +12,26 @@ const WOOD: &str = "schema_version = 1\n[[resources]]\nid = \"shop:wood\"\nunit 
 const ORE: &str =
     "schema_version = 1\n[[resources]]\nid = \"mine:ore\"\nunit = \"kilogram\"\nquantum_mg = 1_000_000\n";
 
+/// Le texte anglais est celui de `Display`, et chaque phrase attendue est traduite.
+fn check_translations(found: &[Diagnostic]) {
+    let texts = Translations::new("en", LOCALES.iter().copied()).unwrap();
+    assert_eq!(texts.problems(), []);
+    for diagnostic in found {
+        let say = |language: &'static str| {
+            let texts = &texts;
+            move |key: &str, arguments: &[(&str, &dyn Display)]| texts.text(language, key, arguments)
+        };
+        assert_eq!(diagnostic.translate(say("en")), diagnostic.to_string());
+        assert_ne!(diagnostic.translate(say("fr")), diagnostic.to_string());
+        if let Problem::Expected(what) = diagnostic.problem {
+            assert_ne!(texts.text("fr", what, &[]), what);
+        }
+    }
+}
+
 fn errors(text: &str) -> Vec<String> {
     let found = Catalog::load([("a.toml", text)]).unwrap_err();
+    check_translations(&found);
     found.iter().map(ToString::to_string).collect()
 }
 

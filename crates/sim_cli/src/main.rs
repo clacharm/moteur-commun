@@ -6,13 +6,13 @@ use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use simwright::content::{Catalog, Diagnostic};
+use simwright::content::{self, Catalog, Diagnostic};
 use simwright::engine::{self, Engine, Event, SimTime};
 use simwright::industry::{self, MachineId, Status};
 use simwright::localization::{Translations, requested_language};
 use simwright::persistence::{self, load, save, write_file};
 use simwright::resources;
-use simwright::scenario::{Names, Scenario};
+use simwright::scenario::{self, Names, Scenario};
 
 const SECOND: u64 = 1_000_000_000;
 const LOCALES: [&str; 2] = [
@@ -110,12 +110,13 @@ impl Texts {
             .iter()
             .map(|path| Ok((path.display().to_string(), self.read(path)?)))
             .collect::<Result<Vec<_>, String>>()?;
-        Catalog::load(files.iter().map(|(name, text)| (name.as_str(), text.as_str()))).map_err(listed)
+        Catalog::load(files.iter().map(|(name, text)| (name.as_str(), text.as_str())))
+            .map_err(|problems| self.listed(&problems))
     }
 
     fn scenario(&self, path: &Path, catalog: &Catalog) -> Result<Scenario, String> {
         let text = self.read(path)?;
-        Scenario::load(&path.display().to_string(), &text, catalog).map_err(listed)
+        Scenario::load(&path.display().to_string(), &text, catalog).map_err(|problems| self.listed(&problems))
     }
 
     fn resume(&self, path: &Path, catalog: Catalog) -> Result<World, String> {
@@ -270,6 +271,14 @@ impl Texts {
         }
     }
 
+    fn listed(&self, problems: &[Diagnostic]) -> String {
+        let lines: Vec<_> = problems
+            .iter()
+            .map(|problem| problem.translate(|key, arguments| self.say(key, arguments)))
+            .collect();
+        lines.join("\n")
+    }
+
     fn answer(&self, action: &Action) -> Result<(), String> {
         match action {
             Action::Check { scenario, content } => {
@@ -332,11 +341,6 @@ fn seconds(date: SimTime) -> String {
     }
 }
 
-fn listed(problems: Vec<Diagnostic>) -> String {
-    let lines: Vec<_> = problems.iter().map(ToString::to_string).collect();
-    lines.join("\n")
-}
-
 /// Remplace les textes de l'aide par ceux de la langue choisie.
 fn localized(command: clap::Command, texts: &Texts) -> clap::Command {
     let say = |key: &str| texts.say(&format!("help.{key}"), &[]);
@@ -378,7 +382,9 @@ fn main() -> ExitCode {
         .chain(engine::LOCALES)
         .chain(resources::LOCALES)
         .chain(industry::LOCALES)
-        .chain(persistence::LOCALES);
+        .chain(persistence::LOCALES)
+        .chain(content::LOCALES)
+        .chain(scenario::LOCALES);
     let translations = match Translations::new("en", files.copied()) {
         Ok(translations) => translations,
         Err(error) => {
