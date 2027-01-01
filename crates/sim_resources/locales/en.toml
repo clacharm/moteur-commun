@@ -1,0 +1,14 @@
+# Keep the keys on the left and the {names} in braces. Translate the text on the right.
+schema_version = 1
+locale = "en"
+
+[messages]
+"resources.refusal.unknown_inventory" = "this storage place does not exist"
+"resources.refusal.not_stored" = "this place does not accept this resource"
+"resources.refusal.already_stored" = "this place already accepts this resource"
+"resources.refusal.unknown_reservation" = "this work is unknown or already closed"
+"resources.refusal.zero_amount" = "the amount must be positive"
+"resources.refusal.same_inventory" = "the source and the destination are the same"
+"resources.refusal.not_enough_stock" = "not enough stock"
+"resources.refusal.not_enough_room" = "not enough room"
+"resources.refusal.overflow" = "amount too large"

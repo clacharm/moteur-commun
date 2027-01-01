@@ -91,6 +91,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim_resources"
+version = "0.1.0"
+dependencies = [
+ "sim_localization",
+]
+
+[[package]]
+name = "sim_units"
+version = "0.1.0"
+dependencies = [
+ "sim_core",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
