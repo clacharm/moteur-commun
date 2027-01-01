@@ -57,6 +57,7 @@ graph TD
   sim_cli --> sim_engine
   sim_cli --> sim_persistence
   sim_persistence --> sim_engine
+  sim_replay --> sim_persistence
   sim_engine --> sim_core
   sim_engine --> sim_industry
   sim_engine --> sim_resources
@@ -84,6 +85,7 @@ graph TD
 - **sim_units** fixe les conventions physiques. **sim_resources** gère quantités,
   capacités, réservations et transferts. **sim_industry** porte recettes, machines,
   cycles et, initialement, une alimentation dédiée à puissance plafonnée.
+- **sim_replay** note les demandes d’une partie et la rejoue depuis son départ.
 - **sim_persistence** convertit une image publique versionnée en fichier et inversement.
   Le moteur produit et vérifie cette image. Cette direction évite une dépendance
   circulaire et laisse les entrées-sorties facultatives. **sim_cli** charge les
@@ -297,11 +299,16 @@ toml 1.2.3 écrit et relit exactement u64 et u128, les chaînes décimales prév
 inutiles. Un outil limité à 63 bits ne lira pas ces fichiers. Ne sont enregistrées que les données
 qui ne se recalculent pas : réservations, puissance prise, énergie engagée et dates de fin sont
 reconstruites puis vérifiées. Une table finale révèle un fichier tronqué. Le journal des
-événements et des commandes reste à la charge de l’application, le rejeu n’est pas livré.
+demandes et le rejeu sont livrés par sim_replay.
 Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec une priorité nulle. Le format 3 ajoute la place
 commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dans les formats précédents.
 
 Le format 5 ajoute la commande de plusieurs transferts.
+
+**Décision du 1er janvier 2027, journal.** Un enregistreur enveloppe le moteur et n’expose que les demandes
+qu’il sait noter : un changement direct des stocks ne peut pas échapper au journal. Les demandes refusées y
+figurent avec leur motif. Les événements n’y sont pas : le rejeu les redonne. La vitesse et la pause viennent
+du temps réel et ne sont pas notées. Reste à faire : trouver la première date où deux parties diffèrent.
 
 **Décision du 1er janvier 2027, transferts groupés.** Ils se font dans l’ordre donné, tous ou aucun, avec un
 seul événement. Chacun profite de la place libérée par les précédents, contrairement à un travail réservé :

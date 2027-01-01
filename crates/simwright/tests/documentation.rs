@@ -6,13 +6,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const CRATES: [&str; 9] = [
+const CRATES: [&str; 10] = [
     "sim_engine",
     "sim_resources",
     "sim_industry",
     "sim_content",
     "sim_scenario",
     "sim_persistence",
+    "sim_replay",
     "sim_units",
     "sim_localization",
     "sim_core",
@@ -152,6 +153,7 @@ fn guide_names_every_public_operation() {
         "sim_content",
         "sim_scenario",
         "sim_persistence",
+        "sim_replay",
     ] {
         let source = fs::read_to_string(root().join(format!("crates/{name}/src/lib.rs"))).unwrap();
         for line in signatures(&source).lines() {

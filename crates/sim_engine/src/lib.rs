@@ -55,6 +55,25 @@ pub enum Command {
     TransferAll(Vec<(Line, InventoryId)>),
 }
 
+impl Command {
+    /// Présente chaque ressource citée, pour la lire ou la renuméroter.
+    pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        match self {
+            Self::Transfer(line, _) => visit(&mut line.resource),
+            Self::TransferAll(moves) => {
+                for (line, _) in moves {
+                    visit(&mut line.resource);
+                }
+            }
+            Self::SetEnabled(..)
+            | Self::SetMachine(..)
+            | Self::SetPriority(..)
+            | Self::SetKeepInputs(..)
+            | Self::SetCycles { .. } => {}
+        }
+    }
+}
+
 /// Fait émis à une date simulée.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -93,7 +112,7 @@ pub const LOCALES: &[&str] = &[
 ];
 
 /// Erreur de configuration, de commande ou de pilotage.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Error {
     /// Une date clôturée ne peut plus recevoir de demande.
     ClosedTime,
@@ -332,6 +351,35 @@ impl Engine {
         self.now
     }
 
+    /// Compare deux mondes sans leur pilotage : la pause, la vitesse, le pas et la
+    /// fraction de temps réel en attente ne comptent pas.
+    pub fn same_world(&self, other: &Self) -> bool {
+        // Une liste complète : un nouveau champ devra choisir son côté.
+        let Self {
+            now,
+            step_size: _,
+            paused: _,
+            numerator: _,
+            denominator: _,
+            remainder: _,
+            systems,
+            agenda,
+            appointments,
+            next_appointment,
+            stores,
+            factory,
+            changed,
+        } = self;
+        *now == other.now
+            && *systems == other.systems
+            && *agenda == other.agenda
+            && *appointments == other.appointments
+            && *next_appointment == other.next_appointment
+            && *stores == other.stores
+            && *factory == other.factory
+            && *changed == other.changed
+    }
+
     /// État du pilote.
     pub fn is_paused(&self) -> bool {
         self.paused
@@ -554,14 +602,8 @@ impl Engine {
         self.stores.visit_resources(visit);
         self.factory.visit_resources(visit);
         for action in self.agenda.actions_mut() {
-            match action {
-                Action::Apply(Command::Transfer(line, _)) => visit(&mut line.resource),
-                Action::Apply(Command::TransferAll(moves)) => {
-                    for (line, _) in moves {
-                        visit(&mut line.resource);
-                    }
-                }
-                _ => {}
+            if let Action::Apply(command) = action {
+                command.visit_resources(visit);
             }
         }
     }

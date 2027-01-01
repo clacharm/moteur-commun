@@ -1,0 +1,6 @@
+# Keep the keys on the left and the {names} in braces. Translate the text on the right.
+schema_version = 1
+locale = "en"
+
+[messages]
+"replay.divergence" = "the replay no longer matches the original"

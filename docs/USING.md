@@ -26,6 +26,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Store things, reserve them, move them | `resources::Stores`, or `Engine::stores_mut` |
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
 | Save a game and load it again | `persistence::{save, load, write_file}` |
+| Record a game and replay it | `replay::{Recorder, Journal}` |
 | Describe resources and recipes in files | `content::Catalog` |
 | Describe the start of a simulation in a file | `scenario::Scenario` |
 | Compute with mass, power or energy | `units::{Mass, Power, Energy}` |
@@ -367,8 +368,45 @@ assert!(matches!(load(&saved[..saved.len() / 2], &catalog), Err(Error::Invalid(_
 - Machines keep the recipe they had when you saved, even if the file of recipes has changed.
 - `MachineId`, `InventoryId`, `AppointmentId` and the other identifiers stay valid. They implement the `serde` traits, so you can store them in your own state.
 - Saves made by an earlier version of the engine still load. A save from a later version is refused with `Error::Version`.
-- Events are not kept. If you need a history, record the events and your dated commands yourself.
-- To keep a state in memory only, clone the engine. `resources` lists the resources in use, and `renumber_resources` changes their identifiers; `load` already does it for you. `visit_resources` is the same tool for `Stores` and `Refusal`.
+- Events are not kept. To find them again, [record the requests and replay them](#record-and-replay).
+- To keep a state in memory only, clone the engine. `resources` lists the resources in use, and `renumber_resources` changes their identifiers; `load` already does it for you. `visit_resources` is the same tool for `Stores`, `Refusal` and `Command`.
+
+## Record and replay
+
+`Recorder` wraps an engine and writes down every request with its answer, refusals included. From the start and this journal, `replay` plays the same game again: same state, same events.
+
+```rust
+use simwright::content::Catalog;
+use simwright::engine::{Engine, Event, SimDuration, SimTime};
+use simwright::replay::{Journal, Recorder};
+
+// Prepare the world first: stocks, machines, periodic systems. Then record.
+let engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let mut game = Recorder::new(engine);
+let arrival = game.schedule(SimTime(10)).unwrap();
+game.run_until(SimTime(9), |_, _| {}).unwrap();
+game.cancel(arrival); // the ship is late
+let arrival = game.schedule(SimTime(12)).unwrap();
+game.run_until(SimTime(20), |_, _| {}).unwrap();
+
+let catalog = Catalog::load([("content.toml", "schema_version = 1")]).unwrap();
+let text = game.journal().save(&catalog).unwrap();
+let journal = Journal::load(&text, &catalog).unwrap();
+assert_eq!(journal.entries().len(), 3);
+
+let mut seen = Vec::new();
+let replayed = journal.replay(|date, event| seen.push((date, event))).unwrap();
+assert!(replayed.same_world(game.engine()));
+assert_eq!(seen, [(SimTime(12), Event::Due(arrival))]);
+```
+
+- The recorder has the same operations as the engine for requests and time: `submit`, `schedule`, `cancel`, `run_until`, `drive`, `step`, `pause`, `resume`, `set_speed`. Read everything else with `engine()`. It gives no direct access to `stores_mut` or `add_machine`, because such a change could not be replayed: use dated commands.
+- Speed and pauses are not recorded, because they do not change the world. So compare with `same_world`, not with `==`.
+- `replay_until(date, ...)` stops earlier, for example just before a problem. `date()` gives the end of the journal.
+- If a request gets another answer than the first time, the replay stops with a `Divergence`: which request, when, and both answers. This happens when the rules of the engine have changed. A different event or state with the same answers is not reported: compare them yourself.
+- To go on with a saved game, load the save and its journal, then use `Recorder::continue_from(engine, journal)`. It gives `None` if they do not end at the same date. `into_parts` gives both back.
+- Your own state is not in the journal. Replay it from the events and the `entries`.
+- A journal grows with the number of requests, not with time. To start a shorter one, call `Recorder::new` again.
 
 ## Show texts in several languages
 

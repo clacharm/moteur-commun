@@ -15,6 +15,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 - `sim_industry`: recipes and machines driven by the clock, with shared power, an energy budget and a named cause for every stop.
 - `sim_engine`: one-off appointments that can be cancelled, dated transfers and machine commands.
 - `sim_content`: resources and recipes in TOML, with every error reported by file and line.
+- `sim_replay`: record the requests of a game with their answers, save this journal, and replay it to get the same state and the same events. `Engine::same_world` compares two worlds without their speed and pauses.
 - Several transfers done together at one date, all or none, with `Command::TransferAll` and `Stores::transfer_all`, also in scenarios. `Command` is no longer `Copy`. Saves move to format 5; formats 1 to 4 still load.
 - Errors in content and scenario files can be translated, with `Diagnostic::translate` and `Problem::key`. The command-line program shows them in its language.
 - A blocked machine can keep the free inputs that its next cycle consumes, so that the machines after it do not take them. Off by default, dated, also in scenarios. Saves move to format 4; formats 1 to 3 still load.

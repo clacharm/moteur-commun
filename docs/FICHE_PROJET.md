@@ -5,7 +5,7 @@ categorie: outil
 etat: en développement
 niveau: 3
 version: 0.1.0
-prochaine_etape: demandes des applications (journal de rejeu, besoins nets), puis phase 6.
+prochaine_etape: demandes des applications (recherche du premier écart entre deux parties, besoins nets), puis phase 6.
 verifie_le: 2027-01-01
 ---
 
@@ -17,13 +17,13 @@ Faire évoluer un monde simulé de façon reproductible, sans interface graphiqu
 
 ## Où il en est
 
-**Fait** : phases 1 à 5 sur 6 (horloge, agenda, systèmes périodiques, commandes datées, pause, pas à pas, vitesse ; unités exactes, stocks avec réservation et place commune, catalogue de ressources et de recettes, machines avec puissance et énergie limitées ; sauvegarde et reprise exacte, avec refus des fichiers abîmés) ; scénarios de départ en TOML (stocks, machines, commandes datées) ; priorité et taille des ordres modifiables en cours de partie, pièces gardées pour un lot bloqué ; programme en ligne de commande `simwright` pour vérifier, lancer, sauvegarder, reprendre et afficher ; textes traduits en français et en anglais, un fichier TOML par langue.
+**Fait** : phases 1 à 5 sur 6 (horloge, agenda, systèmes périodiques, commandes datées, pause, pas à pas, vitesse ; unités exactes, stocks avec réservation et place commune, catalogue de ressources et de recettes, machines avec puissance et énergie limitées ; sauvegarde et reprise exacte, avec refus des fichiers abîmés ; journal des demandes et rejeu) ; scénarios de départ en TOML (stocks, machines, commandes datées) ; priorité et taille des ordres modifiables en cours de partie, pièces gardées pour un lot bloqué ; programme en ligne de commande `simwright` pour vérifier, lancer, sauvegarder, reprendre et afficher ; textes traduits en français et en anglais, un fichier TOML par langue.
 
 **Reste à faire** : phase 6, voir [les spécifications](specifications.md). Les pluriels et le format des nombres ne sont pas gérés par les traductions.
 
 ## Technique
 
-Rust 1.89 au minimum, édition 2024. Point d'entrée : `simwright`. Derrière lui, neuf bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_units`, `sim_resources`, `sim_industry`, `sim_content`, `sim_scenario`, `sim_persistence`, `sim_localization`. Programme : `crates/sim_cli`. Dépendances directes : `toml` et `serde`, plus `clap` pour le programme.
+Rust 1.89 au minimum, édition 2024. Point d'entrée : `simwright`. Derrière lui, dix bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_units`, `sim_resources`, `sim_industry`, `sim_content`, `sim_scenario`, `sim_persistence`, `sim_replay`, `sim_localization`. Programme : `crates/sim_cli`. Dépendances directes : `toml` et `serde`, plus `clap` pour le programme.
 
 ## Lancer et tester
 
