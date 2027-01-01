@@ -4,7 +4,7 @@
 
 A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. Its first name, until January 2027, was *Moteur commun*.
 
-**Status: early prototype, phase 4 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources, recipes and scenarios come from files. A simulation can be saved and resumed exactly. A command-line program runs, saves and resumes scenarios. The API will change.
+**Status: early prototype, phase 5 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources, recipes and scenarios come from files. A simulation can be saved and resumed exactly. A command-line program runs, saves and resumes scenarios. The API will change.
 
 ## What works today
 
@@ -109,6 +109,7 @@ The engine ships its own texts in English and French. An application adds its fi
 
 - **Ordered agenda.** A `BTreeMap` keeps events sorted, which gives saved games a stable order, and the payload needs neither `Ord` nor `Clone`. Insertion and removal cost O(log n).
 - **Events through a callback.** The engine passes each event to an `FnMut` and stores no history. Static dispatch avoids one allocation per event, and the exclusive borrow prevents the callback from changing the agenda being processed.
+- **Measured limits.** A thousand machines cost almost nothing. Beyond about 10,000 machines that finish at different dates, the engine slows down, because each end of cycle examines all of them. See the [measurements](docs/mesures.md), in French.
 - **Known cost.** A suspended system keeps its appointments, so it still costs one visit per period.
 
 ## Roadmap
@@ -119,8 +120,8 @@ The engine ships its own texts in English and French. An application adds its fi
 | 2 | Units, resources, first content catalogue | Done |
 | 3 | Recipes and machines | Done |
 | 4 | Saved games | Done |
-| 5 | Scenarios, command-line program, measurements | Measurements left |
-| 6 | Logistics, economy, agents, energy and heat, as applications need them | Planned |
+| 5 | Scenarios, command-line program, measurements | Done |
+| 6 | Logistics, economy, agents, energy and heat, as applications need them | Next |
 
 ## Design documents
 
@@ -130,6 +131,7 @@ They are in French:
 - [Rules for applications](docs/architecture-clients.md)
 - [Content and editors](docs/contenus-editeurs.md)
 - [Example content in TOML](examples/content/README.md) (a model for later; only resources and recipes are loaded from it today)
+- [Measurements](docs/mesures.md)
 - [Quality requirements](docs/exigences.md)
 
 See also the [changelog](CHANGELOG.md) and [how to contribute](CONTRIBUTING.md).
