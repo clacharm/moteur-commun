@@ -33,6 +33,13 @@ pub struct Recipe {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MachineId(u64);
 
+impl MachineId {
+    /// Numéro d'ordre, à partir de 0, pour un journal ou un affichage.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 /// Ce que fait une machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {

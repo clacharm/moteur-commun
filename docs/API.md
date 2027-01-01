@@ -11,6 +11,9 @@ pub struct SystemId(pub u64);
 
 pub struct AppointmentId(/* private */);
 
+// impl AppointmentId
+pub fn number(self) -> u64
+
 pub enum Command {
     SetEnabled(SystemId, bool),
     SetMachine(MachineId, bool),
@@ -211,6 +214,9 @@ pub struct Recipe {
 
 pub struct MachineId(/* private */);
 
+// impl MachineId
+pub fn number(self) -> u64
+
 pub enum Status {
     Ready,
     Running {
@@ -409,11 +415,17 @@ pub struct Entry {
     pub answer: Answer,
 }
 
-pub struct Divergence {
-    pub index: usize,
-    pub received: SimTime,
-    pub expected: Answer,
-    pub found: Answer,
+pub enum Divergence {
+    Answer {
+        index: usize,
+        received: SimTime,
+        expected: Answer,
+        found: Answer,
+    },
+    Events {
+        after: SimTime,
+        until: SimTime,
+    },
 }
 
 // impl Divergence
@@ -432,6 +444,7 @@ pub fn replay_until(
     date: SimTime,
     mut emit: impl FnMut(SimTime, Event),
 ) -> Result<Engine, Divergence>
+pub fn first_difference(&self, other: &Self) -> Result<Option<SimTime>, Divergence>
 pub fn save(&self, catalog: &Catalog) -> Result<String, FileError>
 pub fn load(text: &str, catalog: &Catalog) -> Result<Self, FileError>
 
@@ -564,6 +577,9 @@ pub enum Phase {
 }
 
 pub struct Sequence(/* private */);
+
+// impl Sequence
+pub fn number(self) -> u64
 
 pub struct Key {
     pub at: SimTime,

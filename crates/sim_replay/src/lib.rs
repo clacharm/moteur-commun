@@ -2,7 +2,10 @@
 //!
 //! [`Recorder`] enveloppe une simulation. Il ne laisse passer que les demandes qu'il
 //! sait noter : le journal est donc complet. [`Journal::replay`] refait la partie
-//! depuis son départ et vérifie que chaque demande reçoit la même réponse.
+//! depuis son départ et vérifie que chaque demande reçoit la même réponse et que
+//! les événements sont les mêmes.
+
+mod trace;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,9 +17,12 @@ use sim_content::Catalog;
 use sim_engine::{AppointmentId, Command, Engine, Error, Event, Sequence, SimTime};
 use sim_persistence::Error as FileError;
 use sim_resources::ResourceId;
+use trace::Trace;
 
 /// Version du format des journaux. Le départ suit le format des sauvegardes.
-pub const SCHEMA_VERSION: u64 = 1;
+///
+/// - 2 : empreintes des événements. La version 1, jamais publiée, est refusée.
+pub const SCHEMA_VERSION: u64 = 2;
 
 /// Textes de ce module, un fichier par langue, pour `sim_localization`.
 pub const LOCALES: &[&str] = &[
@@ -66,23 +72,36 @@ pub struct Entry {
     pub answer: Answer,
 }
 
-/// Première demande qui ne reçoit pas la même réponse qu'à l'origine.
+/// Le rejeu ne suit plus l'original.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Divergence {
-    /// Rang de la demande dans [`Journal::entries`].
-    pub index: usize,
-    /// Date de la simulation à ce moment.
-    pub received: SimTime,
-    /// Réponse notée dans le journal.
-    pub expected: Answer,
-    /// Réponse obtenue au rejeu.
-    pub found: Answer,
+pub enum Divergence {
+    /// Une demande ne reçoit pas la même réponse.
+    Answer {
+        /// Rang de la demande dans [`Journal::entries`].
+        index: usize,
+        /// Date de la simulation à ce moment.
+        received: SimTime,
+        /// Réponse notée dans le journal.
+        expected: Answer,
+        /// Réponse obtenue au rejeu.
+        found: Answer,
+    },
+    /// Les événements diffèrent entre ces deux dates, incluses.
+    Events {
+        /// Dernière date contrôlée sans écart, ou le départ.
+        after: SimTime,
+        /// Date où l'écart est constaté.
+        until: SimTime,
+    },
 }
 
 impl Divergence {
     /// Clé du texte à afficher à l'utilisateur, présente dans [`LOCALES`].
     pub fn key(&self) -> &'static str {
-        "replay.divergence"
+        match self {
+            Self::Answer { .. } => "replay.divergence.answer",
+            Self::Events { .. } => "replay.divergence.events",
+        }
     }
 }
 
@@ -100,6 +119,7 @@ pub struct Journal {
     entries: Vec<Entry>,
     /// Date de la dernière avance. `None` : la partie n'a pas encore avancé.
     until: Option<SimTime>,
+    trace: Trace,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +138,7 @@ struct Document {
     /// Ressources citées par les demandes.
     resources: Vec<NamedResource>,
     entries: Vec<Entry>,
+    trace: Trace,
     end: End,
 }
 
@@ -150,8 +171,9 @@ impl Journal {
     /// [`Engine::same_world`].
     ///
     /// # Errors
-    /// S'arrête à la première demande qui ne reçoit pas la même réponse : le départ
-    /// ou les règles du moteur ont changé.
+    /// S'arrête au premier écart constaté : le départ ou les règles du moteur ont
+    /// changé. Les événements sont contrôlés par groupes : quelques-uns peuvent déjà
+    /// avoir été transmis.
     pub fn replay(&self, emit: impl FnMut(SimTime, Event)) -> Result<Engine, Divergence> {
         self.replay_until(self.date(), emit)
     }
@@ -167,6 +189,7 @@ impl Journal {
         mut emit: impl FnMut(SimTime, Event),
     ) -> Result<Engine, Divergence> {
         let mut engine = self.start.clone();
+        let mut trace = Trace::default();
         // La pause et la vitesse viennent du temps réel : elles ne changent pas le monde.
         engine.resume();
         for (index, entry) in self.entries.iter().enumerate() {
@@ -174,11 +197,12 @@ impl Journal {
                 break;
             }
             if entry.received > engine.now() {
-                advance(&mut engine, entry.received, &mut emit);
+                advance(&mut engine, entry.received, &mut trace, &mut emit);
+                self.compare(&trace)?;
             }
             let found = answer(&mut engine, &entry.request);
             if found != entry.answer {
-                return Err(Divergence {
+                return Err(Divergence::Answer {
                     index,
                     received: entry.received,
                     expected: entry.answer,
@@ -190,9 +214,57 @@ impl Journal {
         if let Some(target) = self.until.map(|until| until.min(date))
             && target >= engine.now()
         {
-            advance(&mut engine, target, &mut emit);
+            advance(&mut engine, target, &mut trace, &mut emit);
+            self.compare(&trace)?;
+            if target == self.date() && trace != self.trace {
+                return Err(self.separation(trace.marks().len().min(self.trace.marks().len())));
+            }
         }
         Ok(engine)
+    }
+
+    /// Compare les groupes d'événements complets. Un groupe se ferme toujours au même
+    /// événement, quel que soit le découpage des avances.
+    fn compare(&self, replayed: &Trace) -> Result<(), Divergence> {
+        let known = self.trace.marks();
+        let differs = |&index: &usize| replayed.marks().get(index) != known.get(index);
+        match (0..replayed.marks().len()).find(differs) {
+            Some(index) => Err(self.separation(index)),
+            None => Ok(()),
+        }
+    }
+
+    /// Dates entre lesquelles se trouve l'écart du groupe `index`.
+    fn separation(&self, index: usize) -> Divergence {
+        let date = |index: usize| self.trace.marks().get(index).map(|mark| mark.at);
+        Divergence::Events {
+            after: index.checked_sub(1).and_then(date).unwrap_or(self.start.now()),
+            until: date(index).unwrap_or(self.date()),
+        }
+    }
+
+    /// Première date où deux parties diffèrent, par leur départ, leurs demandes ou
+    /// leurs événements. `None` si elles sont identiques sur leur durée commune.
+    /// [`Journal::replay_until`] permet ensuite d'examiner les deux mondes à cette date.
+    ///
+    /// Les deux journaux doivent être lus avec le même catalogue. Leurs événements
+    /// sont gardés en mémoire pendant la comparaison.
+    ///
+    /// # Errors
+    /// Refuse un journal que le moteur ne peut plus rejouer à l'identique.
+    pub fn first_difference(&self, other: &Self) -> Result<Option<SimTime>, Divergence> {
+        if !self.start.same_world(&other.start) {
+            return Ok(Some(self.start.now().min(other.start.now())));
+        }
+        let events = |journal: &Self| {
+            let mut events = Vec::new();
+            journal.replay(|at, event| events.push((at, event)))?;
+            Ok(events)
+        };
+        let end = self.date().min(other.date());
+        let event = separation(&events(self)?, &events(other)?, |(at, _)| *at);
+        let entry = separation(&self.entries, &other.entries, |entry| entry.received);
+        Ok([event, entry].into_iter().flatten().filter(|at| *at <= end).min())
     }
 
     /// Transforme le journal en texte TOML, à écrire avec `sim_persistence::write_file`.
@@ -218,6 +290,7 @@ impl Journal {
             start: sim_persistence::save(&self.start, catalog, "")?,
             resources,
             entries,
+            trace: self.trace.clone(),
             end: End { complete: true },
         })
         .map_err(|error| FileError::Write(error.to_string()))
@@ -261,7 +334,11 @@ impl Journal {
             start: sim_persistence::load(&document.start, catalog)?.engine,
             entries,
             until: document.until,
+            trace: document.trace,
         };
+        if !journal.trace.is_consistent(journal.start.now(), journal.date()) {
+            return refuse("the trace of the events is not consistent");
+        }
         let dates = std::iter::once(journal.start.now())
             .chain(journal.entries.iter().map(|entry| entry.received))
             .chain([journal.date()]);
@@ -273,7 +350,8 @@ impl Journal {
 }
 
 /// Simulation dont chaque demande est notée. Les événements ne le sont pas : le
-/// rejeu les redonne. Le journal grandit à chaque demande, pas avec le temps.
+/// rejeu les redonne. Le journal en garde seulement une courte empreinte, à
+/// intervalles réguliers.
 ///
 /// Préparer le monde avant : stocks, machines et systèmes ne se modifient plus
 /// directement ensuite, seulement par des commandes datées.
@@ -290,6 +368,7 @@ impl Recorder {
             start: engine.clone(),
             entries: Vec::new(),
             until: None,
+            trace: Trace::default(),
         };
         Self { engine, journal }
     }
@@ -377,7 +456,7 @@ impl Recorder {
     /// # Errors
     /// Comme [`Engine::step`].
     pub fn step(&mut self, emit: impl FnMut(SimTime, Event)) -> Result<(), Error> {
-        self.engine.step(emit)?;
+        self.engine.step(self.journal.trace.watch(emit))?;
         self.journal.until = Some(self.engine.now());
         Ok(())
     }
@@ -387,7 +466,7 @@ impl Recorder {
     /// # Errors
     /// Comme [`Engine::drive`].
     pub fn drive(&mut self, elapsed: Duration, emit: impl FnMut(SimTime, Event)) -> Result<(), Error> {
-        self.engine.drive(elapsed, emit)?;
+        self.engine.drive(elapsed, self.journal.trace.watch(emit))?;
         self.advanced();
         Ok(())
     }
@@ -397,7 +476,7 @@ impl Recorder {
     /// # Errors
     /// Comme [`Engine::run_until`].
     pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error> {
-        self.engine.run_until(target, emit)?;
+        self.engine.run_until(target, self.journal.trace.watch(emit))?;
         self.advanced();
         Ok(())
     }
@@ -423,9 +502,19 @@ fn answer(engine: &mut Engine, request: &Request) -> Answer {
 }
 
 /// La cible ne précède jamais l'horloge : les dates d'un journal sont croissantes.
-fn advance(engine: &mut Engine, target: SimTime, emit: &mut impl FnMut(SimTime, Event)) {
-    let advanced = engine.run_until(target, emit);
+fn advance(engine: &mut Engine, target: SimTime, trace: &mut Trace, emit: &mut impl FnMut(SimTime, Event)) {
+    let advanced = engine.run_until(target, trace.watch(emit));
     debug_assert!(advanced.is_ok(), "{advanced:?}");
+}
+
+/// Date du premier élément différent, ou du premier en trop.
+fn separation<T: PartialEq>(left: &[T], right: &[T], date: impl Fn(&T) -> SimTime) -> Option<SimTime> {
+    let same = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+    [left.get(same), right.get(same)]
+        .into_iter()
+        .flatten()
+        .map(date)
+        .min()
 }
 
 fn visit_resources(entries: &mut [Entry], visit: &mut dyn FnMut(&mut ResourceId)) {

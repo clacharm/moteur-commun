@@ -28,6 +28,13 @@ pub struct SystemId(pub u64);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AppointmentId(u64);
 
+impl AppointmentId {
+    /// Numéro d'ordre, à partir de 0, pour un journal ou un affichage.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 /// Demande appliquée avant les calculs périodiques de la même date.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {

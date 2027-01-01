@@ -366,7 +366,7 @@ assert!(matches!(load(&saved[..saved.len() / 2], &catalog), Err(Error::Invalid(_
 - To write the file, use `write_file(path, &text)`: if it fails, the previous save is still there. Read it yourself with `std::fs::read_to_string`.
 - Every resource in use must be in the catalogue. The save keeps the keys, so you can add resources later. Removing or renaming one that is in use, or changing its unit, is refused with its key.
 - Machines keep the recipe they had when you saved, even if the file of recipes has changed.
-- `MachineId`, `InventoryId`, `AppointmentId` and the other identifiers stay valid. They implement the `serde` traits, so you can store them in your own state.
+- `MachineId`, `InventoryId`, `AppointmentId` and the other identifiers stay valid. For a log or a label, `number` gives the rank of a machine, an appointment or a command. They implement the `serde` traits, so you can store them in your own state.
 - Saves made by an earlier version of the engine still load. A save from a later version is refused with `Error::Version`.
 - Events are not kept. To find them again, [record the requests and replay them](#record-and-replay).
 - To keep a state in memory only, clone the engine. `resources` lists the resources in use, and `renumber_resources` changes their identifiers; `load` already does it for you. `visit_resources` is the same tool for `Stores`, `Refusal` and `Command`.
@@ -403,10 +403,12 @@ assert_eq!(seen, [(SimTime(12), Event::Due(arrival))]);
 - The recorder has the same operations as the engine for requests and time: `submit`, `schedule`, `cancel`, `run_until`, `drive`, `step`, `pause`, `resume`, `set_speed`. Read everything else with `engine()`. It gives no direct access to `stores_mut` or `add_machine`, because such a change could not be replayed: use dated commands.
 - Speed and pauses are not recorded, because they do not change the world. So compare with `same_world`, not with `==`.
 - `replay_until(date, ...)` stops earlier, for example just before a problem. `date()` gives the end of the journal.
-- If a request gets another answer than the first time, the replay stops with a `Divergence`: which request, when, and both answers. This happens when the rules of the engine have changed. A different event or state with the same answers is not reported: compare them yourself.
+- If the game no longer goes the same way, for example because the rules of the engine have changed, the replay stops with a `Divergence`. `Answer` gives the request and both answers. `Events` gives two dates: the events differ somewhere between them. The journal keeps a short digest every 256 events for this.
+- The digest covers dates, machines, systems, commands and reasons, not the amounts in a refusal nor the stocks. After a replay without `Divergence`, `same_world` tells whether the final state is also the same.
+- To find the exact date where two games differ, use `first_difference` on their journals, loaded with the same catalogue. Then look at both worlds with `replay_until`.
 - To go on with a saved game, load the save and its journal, then use `Recorder::continue_from(engine, journal)`. It gives `None` if they do not end at the same date. `into_parts` gives both back.
 - Your own state is not in the journal. Replay it from the events and the `entries`.
-- A journal grows with the number of requests, not with time. To start a shorter one, call `Recorder::new` again.
+- A journal grows with the number of requests, plus one digest every 256 events. To start a shorter one, call `Recorder::new` again.
 
 ## Show texts in several languages
 

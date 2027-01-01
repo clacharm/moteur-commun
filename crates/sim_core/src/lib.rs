@@ -55,6 +55,13 @@ pub enum Phase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Sequence(u64);
 
+impl Sequence {
+    /// Numéro d'ordre, pour un journal ou un affichage.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 /// Place d'une action dans l'agenda. L'ordre est celui des champs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {

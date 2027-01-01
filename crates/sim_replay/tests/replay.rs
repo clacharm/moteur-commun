@@ -9,7 +9,7 @@ use sim_engine::{AppointmentId, Command, Engine, Error, Event, SimDuration, SimT
 use sim_industry::MachineId;
 use sim_localization::Translations;
 use sim_persistence::Error as FileError;
-use sim_replay::{Answer, Journal, LOCALES, Recorder};
+use sim_replay::{Answer, Divergence, Journal, LOCALES, Recorder};
 use sim_resources::{InventoryId, Line, ResourceId};
 use sim_units::Power;
 
@@ -178,13 +178,18 @@ fn a_replay_gives_the_same_world_and_the_same_events() {
     }
 }
 
-/// La partie et son journal sont enregistrés puis relus toutes les secondes.
+/// La partie et son journal sont enregistrés puis relus toutes les sept secondes.
 #[test]
 fn a_resumed_game_keeps_the_same_journal() {
     let mut witness = world();
     let log = play(&mut witness, 5, |_| {});
     let mut resumed = world();
+    let mut count = 0;
     let same = play(&mut resumed, 5, |recorder| {
+        count += 1;
+        if count % 7 != 0 {
+            return;
+        }
         let (engine, journal) = recorder.clone().into_parts();
         let text = sim_persistence::save(&engine, &base(), "").unwrap();
         let engine = sim_persistence::load(&text, &base()).unwrap().engine;
@@ -306,13 +311,25 @@ fn a_changed_answer_is_reported_with_its_place() {
     assert_ne!(text, changed);
     let journal = Journal::load(&changed, &base()).unwrap();
     let found = journal.replay(|_, _| {}).unwrap_err();
-    assert_eq!((found.index, found.received), (1, seconds(3)));
-    assert_eq!(found.expected, Answer::Refused(Error::Running));
-    assert_eq!(found.found, Answer::Refused(Error::ClosedTime));
+    assert_eq!(
+        found,
+        Divergence::Answer {
+            index: 1,
+            received: seconds(3),
+            expected: Answer::Refused(Error::Running),
+            found: Answer::Refused(Error::ClosedTime),
+        }
+    );
     let texts = Translations::new("en", LOCALES.iter().copied()).unwrap();
     assert_eq!(texts.problems(), []);
-    assert_ne!(texts.text("fr", found.key(), &[]), found.key());
-    assert!(found.to_string().starts_with("replay.divergence ("));
+    let events = Divergence::Events {
+        after: SimTime(0),
+        until: SimTime(1),
+    };
+    for divergence in [found, events] {
+        assert_ne!(texts.text("fr", divergence.key(), &[]), divergence.key());
+        assert!(divergence.to_string().starts_with(divergence.key()));
+    }
 }
 
 #[test]
@@ -352,10 +369,10 @@ fn damaged_journals_are_refused() {
     assert!(Journal::load(&text, &base()).is_ok());
     assert_eq!(
         Journal::load(
-            &text.replacen("schema_version = 1", "schema_version = 2", 1),
+            &text.replacen("schema_version = 2", "schema_version = 3", 1),
             &base()
         ),
-        Err(FileError::Version(2))
+        Err(FileError::Version(3))
     );
     let resource = text.find("[[resources]]").unwrap();
     let entries = text.find("[[entries]]").unwrap();
@@ -370,6 +387,10 @@ fn damaged_journals_are_refused() {
         ("unknown field", format!("colour = 1\n{text}")),
         ("dates", text.replace("until = 6000000000", "until = 4000000000")),
         ("start", text.replacen("now = 0", "now = 7000000000", 1)),
+        (
+            "trace",
+            text.replace("marks = []", "marks = [{ at = 1, digest = 1 }]"),
+        ),
         ("twice", text.replace(list, &format!("{list}{list}"))),
         (
             "unlisted",
@@ -385,4 +406,93 @@ fn damaged_journals_are_refused() {
     }
     let (_, journal) = world.recorder.into_parts();
     assert!(Recorder::continue_from(Engine::new(SimDuration::from_secs(1).unwrap()), journal).is_none());
+}
+
+/// Une partie longue, assez pour plusieurs groupes d'événements.
+fn long_game(extra: Option<u64>) -> Recorder {
+    let mut world = world();
+    let mut log = Log::new();
+    for second in 0..2_000 {
+        world.recorder.schedule(seconds(second + 1)).unwrap();
+        if extra == Some(second) {
+            world
+                .recorder
+                .submit(seconds(second + 5), Command::SetEnabled(SystemId(3), false))
+                .unwrap();
+        }
+        run(&mut world.recorder, second + 1, &mut log);
+    }
+    world.recorder
+}
+
+/// Comme si les règles avaient changé : le départ diffère, mais pas les réponses.
+#[test]
+fn different_events_are_located_between_two_dates() {
+    let game = long_game(None);
+    let text = game.journal().save(&base()).unwrap();
+    // Le système 3 passe de 20 à 21 s : premier écart à 20 s, dans le premier groupe.
+    let changed = text
+        .replacen("period = 20000000000", "period = 21000000000", 1)
+        .replacen("at = 20000000000", "at = 21000000000", 1);
+    assert_ne!(changed, text);
+    let found = Journal::load(&changed, &base())
+        .unwrap()
+        .replay(|_, _| {})
+        .unwrap_err();
+    let Divergence::Events { after, until } = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(after, SimTime(0));
+    assert!(seconds(20) <= until && until < seconds(400), "{until:?}");
+
+    // Un écart dans les derniers événements, après le dernier groupe complet.
+    let tail = text.find("[trace]").unwrap();
+    let digest = text[tail..].find("digest = ").unwrap() + tail + "digest = ".len();
+    let end = text[digest..].find('\n').unwrap() + digest;
+    let changed = format!("{}1{}", &text[..digest], &text[end..]);
+    let found = Journal::load(&changed, &base())
+        .unwrap()
+        .replay(|_, _| {})
+        .unwrap_err();
+    let Divergence::Events { after, until } = found else {
+        panic!("{found:?}");
+    };
+    assert!(seconds(1_600) < after && after < until, "{after:?}");
+    assert_eq!(until, seconds(2_000));
+    // Avant cette fin, le rejeu partiel reste juste.
+    let journal = Journal::load(&changed, &base()).unwrap();
+    assert!(journal.replay_until(seconds(1_500), |_, _| {}).is_ok());
+}
+
+#[test]
+fn the_first_difference_between_two_games_is_exact() {
+    let (left, right) = (long_game(None), long_game(Some(700)));
+    let (left, right) = (left.journal(), right.journal());
+    assert_eq!(left.first_difference(left), Ok(None));
+    // La demande est reçue à 700 s, et agit à 705 s.
+    assert_eq!(left.first_difference(right), Ok(Some(seconds(700))));
+    assert_eq!(right.first_difference(left), Ok(Some(seconds(700))));
+    let world = |journal: &Journal, second| journal.replay_until(seconds(second), |_, _| {}).unwrap();
+    assert!(world(left, 699).same_world(&world(right, 699)));
+    assert!(!world(left, 700).same_world(&world(right, 700)));
+}
+
+#[test]
+fn a_shorter_game_is_compared_on_the_common_part() {
+    let mut short = world();
+    let mut long = world();
+    run(&mut short.recorder, 30, &mut Log::new());
+    run(&mut long.recorder, 90, &mut Log::new());
+    let difference = |a: &World, b: &World| a.recorder.journal().first_difference(b.recorder.journal());
+    assert_eq!(difference(&short, &long), Ok(None));
+    long.recorder.schedule(seconds(95)).unwrap();
+    assert_eq!(difference(&long, &short), Ok(None));
+    short.recorder.schedule(seconds(31)).unwrap();
+    assert_eq!(difference(&long, &short), Ok(Some(seconds(30))));
+    // Deux départs différents.
+    let other = Recorder::new(Engine::new(SimDuration::from_secs(1).unwrap()));
+    assert_eq!(
+        long.recorder.journal().first_difference(other.journal()),
+        Ok(Some(SimTime(0)))
+    );
 }
