@@ -1,4 +1,4 @@
-# Moteur commun
+# Simwright
 
 Moteur de simulation déterministe et modulaire en Rust
 

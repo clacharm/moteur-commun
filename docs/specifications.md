@@ -1,4 +1,4 @@
-# Moteur commun · Spécifications d’architecture
+# Simwright · Spécifications d’architecture
 
 Phase 0 · Architecture validée · 1er janvier 2027
 

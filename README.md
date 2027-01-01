@@ -1,14 +1,14 @@
-# Moteur commun
+# Simwright
 
-[![CI](https://github.com/clacharm/moteur-commun/actions/workflows/ci.yml/badge.svg)](https://github.com/clacharm/moteur-commun/actions/workflows/ci.yml)
+[![CI](https://github.com/clacharm/simwright/actions/workflows/ci.yml/badge.svg)](https://github.com/clacharm/simwright/actions/workflows/ci.yml)
 
-A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. *Moteur commun* is French for "shared engine".
+A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. Its first name, until January 2027, was *Moteur commun*.
 
 **Status: early prototype, phase 2 of 6.** The engine has a clock, an agenda, periodic systems, stocks and a first content catalogue. Stocks are not driven by the clock yet. Industry, saved games and the command-line program are specified but not written yet. The API will change.
 
 ## What works today
 
-The `moteur_commun` library gives access to everything. Behind it, the workspace holds six libraries:
+The `simwright` library gives access to everything. Behind it, the workspace holds six libraries:
 
 - [`sim_core`](crates/sim_core/src/lib.rs): simulated dates, strictly positive durations and the ordered agenda.
 - [`sim_engine`](crates/sim_engine/src/lib.rs): drives time and exposes commands, queries and events.
@@ -23,15 +23,15 @@ You can register periodic systems, enable or suspend them with dated commands, p
 
 ## Use it in your project
 
-Read **[Using Moteur commun](docs/USING.md)**: one short guide with tested examples, written for people and for coding agents. You do not need to read the source code. The exact signatures are in the [API index](docs/API.md).
+Read **[Using Simwright](docs/USING.md)**: one short guide with tested examples, written for people and for coding agents. You do not need to read the source code. The exact signatures are in the [API index](docs/API.md).
 
 ## Try it
 
 You need Rust 1.89 or later.
 
 ```bash
-git clone https://github.com/clacharm/moteur-commun.git
-cd moteur-commun
+git clone https://github.com/clacharm/simwright.git
+cd simwright
 cargo test --workspace --locked
 cargo doc --workspace --no-deps --open
 ```

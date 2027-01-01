@@ -1,10 +1,10 @@
 # Public API
 
-Generated from the code. Do not edit: run `UPDATE_API=1 cargo test -p moteur_commun --test documentation`.
+Generated from the code. Do not edit: run `UPDATE_API=1 cargo test -p simwright --test documentation`.
 
 For explanations and examples, read [USING.md](USING.md).
 
-## `moteur_commun::engine`
+## `simwright::engine`
 
 ```rust
 pub struct SystemId(pub u64);
@@ -57,7 +57,7 @@ pub fn drive(
 pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
 ```
 
-## `moteur_commun::resources`
+## `simwright::resources`
 
 ```rust
 pub const LOCALES: &[&str]
@@ -130,7 +130,7 @@ pub fn release(&mut self, id: ReservationId) -> Result<(), Refusal>
 pub fn transfer(&mut self, from: Line, to: InventoryId) -> Result<(), Refusal>
 ```
 
-## `moteur_commun::content`
+## `simwright::content`
 
 ```rust
 pub const SCHEMA_VERSION: u64
@@ -180,7 +180,7 @@ pub fn resource(&self, id: ResourceId) -> Option<&Resource>
 pub fn resources(&self) -> impl Iterator<Item = &Resource>
 ```
 
-## `moteur_commun::units`
+## `simwright::units`
 
 ```rust
 pub struct Mass(/* private */);
@@ -213,7 +213,7 @@ pub fn checked_add(self, other: Self) -> Option<Self>
 pub fn checked_sub(self, other: Self) -> Option<Self>
 ```
 
-## `moteur_commun::localization`
+## `simwright::localization`
 
 ```rust
 pub const SCHEMA_VERSION: i64
@@ -265,7 +265,7 @@ pub fn requested_language(
 ) -> String
 ```
 
-## `sim_core` (internal; its dates and durations are available in `moteur_commun::engine`)
+## `sim_core` (internal; its dates and durations are available in `simwright::engine`)
 
 ```rust
 pub struct SimTime(pub u64);

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/moteur_commun", "crates/sim_content", "crates/sim_core", "crates/sim_engine", "crates/sim_localization", "crates/sim_resources", "crates/sim_units"]
+members = ["crates/simwright", "crates/sim_content", "crates/sim_core", "crates/sim_engine", "crates/sim_localization", "crates/sim_resources", "crates/sim_units"]
 resolver = "3"
 
 [workspace.package]

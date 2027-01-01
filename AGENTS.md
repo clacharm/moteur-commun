@@ -1,4 +1,4 @@
-# Moteur commun
+# Simwright
 
 **Pour utiliser le moteur depuis une autre application, lire seulement [docs/USING.md](docs/USING.md)**,
 et [docs/API.md](docs/API.md) pour les signatures exactes. La suite concerne le développement du moteur.
@@ -18,7 +18,7 @@ Le contrat entre un jeu et le moteur s’écrit dans le dépôt du jeu.
 
 - Toute fonction publique a un commentaire Rustdoc : rôle, unités, erreurs.
 - Une fonction ajoutée ou modifiée met à jour `docs/USING.md` dans le même commit. Ses exemples sont des tests.
-- Régénérer l’index : `UPDATE_API=1 cargo test -p moteur_commun --test documentation`.
+- Régénérer l’index : `UPDATE_API=1 cargo test -p simwright --test documentation`.
 - Écrire les tests avec le code : cas normal, limites, refus sans effet. Une correction commence par un test qui échoue.
 
 ## Travail et mémoire APMP

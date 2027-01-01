@@ -1,4 +1,4 @@
-# Using Moteur commun
+# Using Simwright
 
 This guide is for people and coding agents who **use** the engine. It is meant to be enough: you should not need to read the source code. Every Rust example below is compiled and run by the tests.
 
@@ -11,7 +11,7 @@ Add one dependency, pinned to a commit:
 
 ```toml
 [dependencies]
-moteur_commun = { git = "https://github.com/clacharm/moteur-commun", rev = "<full commit id>" }
+simwright = { git = "https://github.com/clacharm/simwright", rev = "<full commit id>" }
 ```
 
 Read this guide at that same commit: the API still changes. If you use `cargo-deny`, add the repository to `allow-git`.
@@ -42,7 +42,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 `SimTime` is a date and `SimDuration` a length, both in nanoseconds. Date 0 is the start. The first tick comes after one full period, and the target date is included.
 
 ```rust
-use moteur_commun::engine::{Command, Engine, Event, SimDuration, SimTime, SystemId};
+use simwright::engine::{Command, Engine, Event, SimDuration, SimTime, SystemId};
 
 const SECOND: u64 = 1_000_000_000;
 const PUMP: SystemId = SystemId(1);
@@ -71,7 +71,7 @@ engine.resume();
 In a real-time program, call `drive` with the time elapsed since your last call, instead of `run_until`. The speed is a fraction of two non-zero numbers:
 
 ```rust
-use moteur_commun::engine::{Engine, SimDuration, SimTime};
+use simwright::engine::{Engine, SimDuration, SimTime};
 use std::{num::NonZeroU32, time::Duration};
 
 let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
@@ -89,7 +89,7 @@ The closure cannot use the engine, which is already busy. Collect what you need,
 An inventory accepts a resource once you `open` it with a capacity. For a job, reserve the inputs and the room for the outputs together, then `complete` or `release` it, once.
 
 ```rust
-use moteur_commun::resources::{Line, Refusal, ResourceId, Stores};
+use simwright::resources::{Line, Refusal, ResourceId, Stores};
 
 let (wood, chair) = (ResourceId(1), ResourceId(2));
 let mut stores = Stores::default();
@@ -124,7 +124,7 @@ Room freed by the inputs does not count for the outputs: the inputs are still th
 You read the files yourself and give their name and text. Keys look like `space:name`, in lowercase ASCII. Without `quantum_mg`, a resource counts objects; with it, one unit of stock is that mass.
 
 ```rust
-use moteur_commun::{content::Catalog, units::Mass};
+use simwright::{content::Catalog, units::Mass};
 
 let text = r#"
 schema_version = 1
@@ -152,9 +152,9 @@ assert_eq!(errors[0].to_string(), "bad.toml:2: colour: unknown field");
 Each tick finishes a job and starts the next one. The world stops by itself when the wood runs out.
 
 ```rust
-use moteur_commun::engine::{Engine, SimDuration, SimTime, SystemId};
-use moteur_commun::resources::{Line, ResourceId, Stores};
-use moteur_commun::units::{Energy, Power};
+use simwright::engine::{Engine, SimDuration, SimTime, SystemId};
+use simwright::resources::{Line, ResourceId, Stores};
+use simwright::units::{Energy, Power};
 
 let (wood, chair) = (ResourceId(1), ResourceId(2));
 let mut stores = Stores::default();
@@ -189,8 +189,8 @@ assert_eq!(energy, Energy::from_joules(10_000));
 Write one TOML file per language and include it in your program. Add the files of the engine, so that its errors are translated too.
 
 ```rust
-use moteur_commun::localization::{Translations, requested_language};
-use moteur_commun::{engine, resources};
+use simwright::localization::{Translations, requested_language};
+use simwright::{engine, resources};
 
 let en = "schema_version = 1\nlocale = \"en\"\n[messages]\n\"stock.left\" = \"Left: {count}\"";
 let fr = "schema_version = 1\nlocale = \"fr\"\n[messages]\n\"stock.left\" = \"Reste : {count}\"";
