@@ -35,6 +35,12 @@ pub enum Event {
     ScheduleExhausted(SystemId),
 }
 
+/// Fichiers de langue du moteur, à joindre à ceux de l’application.
+pub const LOCALES: &[&str] = &[
+    include_str!("../locales/en.toml"),
+    include_str!("../locales/fr.toml"),
+];
+
 /// Erreur de configuration, de commande ou de pilotage.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -52,6 +58,21 @@ pub enum Error {
     SequenceExhausted,
     /// Le pas manuel exige une pause.
     Running,
+}
+
+impl Error {
+    /// Clé du texte à afficher à l’utilisateur, présente dans [`LOCALES`].
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ClosedTime => "engine.error.closed_time",
+            Self::PastTarget => "engine.error.past_target",
+            Self::DuplicateSystem => "engine.error.duplicate_system",
+            Self::UnknownSystem => "engine.error.unknown_system",
+            Self::TimeOverflow => "engine.error.time_overflow",
+            Self::SequenceExhausted => "engine.error.sequence_exhausted",
+            Self::Running => "engine.error.running",
+        }
+    }
 }
 
 impl std::fmt::Display for Error {

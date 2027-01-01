@@ -1,0 +1,12 @@
+# Keep the keys on the left and the {names} in braces. Translate the text on the right.
+schema_version = 1
+locale = "en"
+
+[messages]
+"engine.error.closed_time" = "this date is already closed"
+"engine.error.past_target" = "the target is earlier than the simulated time"
+"engine.error.duplicate_system" = "this system is already registered"
+"engine.error.unknown_system" = "unknown system"
+"engine.error.time_overflow" = "beyond the time horizon"
+"engine.error.sequence_exhausted" = "no sequence number left"
+"engine.error.running" = "pause before stepping by hand"
