@@ -1,7 +1,7 @@
 //! Lecture, repli et contrôle des fichiers de langue.
 #![allow(clippy::unwrap_used)]
 
-use sim_localization::{Error, Problem, Translations};
+use sim_localization::{Error, Problem, Translations, requested_language};
 
 fn file(locale: &str, messages: &str) -> String {
     format!("schema_version = 1\nlocale = \"{locale}\"\n[messages]\n{messages}")
@@ -125,4 +125,23 @@ fn invalid_files_are_refused() {
         let message = load(std::slice::from_ref(&bad)).unwrap_err().to_string();
         assert!(message.contains(expected), "{bad} => {message}");
     }
+}
+
+#[test]
+fn option_wins_over_environment() {
+    let ask = |arguments: &[&str], environment: &[(&str, &str)]| {
+        requested_language(arguments.iter().map(|text| (*text).to_owned()), |name| {
+            environment
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    };
+    let french = [("LC_ALL", ""), ("LANG", "fr_FR.UTF-8")];
+    assert_eq!(ask(&["program", "--lang", "de"], &french), "de");
+    assert_eq!(ask(&["program", "--lang=de", "3"], &french), "de");
+    assert_eq!(ask(&["program", "--", "--lang", "de"], &french), "fr_FR.UTF-8");
+    assert_eq!(ask(&["program", "--lang"], &french), "");
+    assert_eq!(ask(&[], &[("LC_ALL", "es"), ("LANG", "fr")]), "es");
+    assert_eq!(ask(&[], &[]), "");
 }

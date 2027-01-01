@@ -214,6 +214,37 @@ impl Translations {
     }
 }
 
+/// Langue demandée par l'utilisateur, à donner à [`Translations::choose`] :
+/// l'option `--lang`, puis `LC_ALL`, `LC_MESSAGES` et `LANG`. Vide sans indication.
+///
+/// ```
+/// let arguments = ["program", "--lang", "es"].map(String::from);
+/// let language = sim_localization::requested_language(arguments, |name| std::env::var(name).ok());
+/// assert_eq!(language, "es");
+/// ```
+pub fn requested_language(
+    arguments: impl IntoIterator<Item = String>,
+    variable: impl Fn(&str) -> Option<String>,
+) -> String {
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "--" {
+            break;
+        }
+        if argument == "--lang" {
+            return arguments.next().unwrap_or_default();
+        }
+        if let Some(language) = argument.strip_prefix("--lang=") {
+            return language.to_owned();
+        }
+    }
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(variable)
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+}
+
 /// `fr_FR.UTF-8` devient `fr-fr`.
 fn normalize(tag: &str) -> String {
     let end = tag.find(['.', '@']).unwrap_or(tag.len());
