@@ -74,6 +74,8 @@ fn busy() -> Shop {
     let truck = stores.add_inventory().unwrap();
     stores.open(truck, wood, 100, 10).unwrap();
     stores.open(truck, product, 5, 0).unwrap();
+    stores.set_unit_space(truck, product, 4).unwrap();
+    stores.limit_space(truck, 25).unwrap();
     stores.reserve(&[Line::new(truck, wood, 3)], &[]).unwrap();
     // La seconde machine manque de puissance jusqu'à l'arrêt de la première.
     let recipe = catalog.recipe("shop:make").unwrap().clone();
@@ -262,7 +264,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 3] {
+    for version in [0, 4] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -274,8 +276,10 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 2", "schema_version = 1")
-        .replace("priority = 0\n", "");
+        .replace("schema_version = 3", "schema_version = 1")
+        .replace("priority = 0\n", "")
+        .replace("spaces = []\n", "");
+    assert!(!old.contains("spaces") && !old.contains("priority"), "{old}");
     assert_ne!(old.len(), text.len());
     assert_eq!(load(&old, &base()).unwrap().engine, engine);
 }
@@ -303,6 +307,8 @@ fn an_inconsistent_save_is_refused() {
         ("capacity = 50\n", "capacity = 1\n"),
         ("key = \"shop:wood\"", "key = \"shop:product\""),
         ("complete = true", "complete = false"),
+        ("capacity = 25\n", "capacity = 9\n"),
+        ("unit_space = 4", "unit_space = 4\ncolour = 1"),
         ("paused = false", "paused = false\ncolour = 1"),
     ];
     for (old, new) in changes {

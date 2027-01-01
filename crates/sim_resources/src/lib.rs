@@ -86,9 +86,26 @@ impl Balance {
         self.total - self.reserved
     }
 
-    /// Place disponible pour une nouvelle entrée.
+    /// Place disponible pour une nouvelle entrée, sans compter la place commune du
+    /// lieu : voir [`Stores::space`].
     pub fn room(&self) -> u64 {
         self.capacity - self.total - self.promised
+    }
+}
+
+/// Place commune à toutes les ressources d'un lieu, dans l'unité de l'application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    /// Place totale.
+    pub capacity: u64,
+    /// Place prise par les quantités présentes et par les entrées attendues.
+    pub used: u64,
+}
+
+impl Space {
+    /// Place encore libre.
+    pub fn free(&self) -> u64 {
+        self.capacity - self.used
     }
 }
 
@@ -121,6 +138,15 @@ pub enum Refusal {
         /// Place libre.
         room: u64,
     },
+    /// Place commune du lieu insuffisante.
+    NotEnoughSpace {
+        /// Lieu concerné.
+        inventory: InventoryId,
+        /// Place demandée par toutes les entrées de ce lieu.
+        needed: u64,
+        /// Place commune encore libre.
+        free: u64,
+    },
     /// Quantité ou identifiant au-delà des limites du calcul.
     Overflow,
 }
@@ -137,6 +163,7 @@ impl Refusal {
             Self::SameInventory => "resources.refusal.same_inventory",
             Self::NotEnoughStock { .. } => "resources.refusal.not_enough_stock",
             Self::NotEnoughRoom { .. } => "resources.refusal.not_enough_room",
+            Self::NotEnoughSpace { .. } => "resources.refusal.not_enough_space",
             Self::Overflow => "resources.refusal.overflow",
         }
     }
@@ -152,6 +179,7 @@ impl Refusal {
             | Self::UnknownReservation(_)
             | Self::ZeroAmount
             | Self::SameInventory
+            | Self::NotEnoughSpace { .. }
             | Self::Overflow => {}
         }
     }
@@ -181,6 +209,9 @@ struct StoresImage {
     inventories: u64,
     next_reservation: u64,
     slots: Vec<SlotImage>,
+    // Absente des sauvegardes de version 1 et 2.
+    #[serde(default)]
+    spaces: Vec<SpaceImage>,
     reservations: Vec<ReservationImage>,
 }
 
@@ -191,6 +222,15 @@ struct SlotImage {
     resource: ResourceId,
     capacity: u64,
     total: u64,
+    /// Place prise par une unité, si ce n'est pas 1.
+    unit_space: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpaceImage {
+    inventory: InventoryId,
+    capacity: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,7 +260,13 @@ impl From<Stores> for StoresImage {
                     resource,
                     capacity: balance.capacity,
                     total: balance.total,
+                    unit_space: stores.unit_spaces.get(&(inventory, resource)).copied(),
                 })
+                .collect(),
+            spaces: stores
+                .spaces
+                .into_iter()
+                .map(|(inventory, capacity)| SpaceImage { inventory, capacity })
                 .collect(),
             reservations: stores
                 .reservations
@@ -246,6 +292,12 @@ impl TryFrom<StoresImage> for Stores {
         };
         for slot in image.slots {
             stores.open(slot.inventory, slot.resource, slot.capacity, slot.total)?;
+            if let Some(size) = slot.unit_space {
+                stores.set_unit_space(slot.inventory, slot.resource, size)?;
+            }
+        }
+        for space in image.spaces {
+            stores.limit_space(space.inventory, space.capacity)?;
         }
         for saved in image.reservations {
             if saved.id.0 >= stores.next_reservation || stores.reservations.contains_key(&saved.id) {
@@ -264,6 +316,10 @@ impl TryFrom<StoresImage> for Stores {
 pub struct Stores {
     inventories: u64,
     slots: BTreeMap<Slot, Balance>,
+    /// Place commune des lieux qui en ont une.
+    spaces: BTreeMap<InventoryId, u64>,
+    /// Place prise par une unité, quand ce n'est pas 1.
+    unit_spaces: BTreeMap<Slot, u64>,
     reservations: BTreeMap<ReservationId, Reservation>,
     next_reservation: u64,
 }
@@ -302,6 +358,7 @@ impl Stores {
                 room: capacity,
             });
         }
+        self.check_space(&BTreeMap::from([((inventory, resource), initial)]))?;
         self.slots.insert(
             (inventory, resource),
             Balance {
@@ -311,6 +368,94 @@ impl Stores {
                 capacity,
             },
         );
+        Ok(())
+    }
+
+    /// Donne à un lieu une place commune à toutes ses ressources, en plus de la
+    /// capacité de chacune. Peut aussi changer cette place.
+    ///
+    /// # Errors
+    /// Refuse un lieu inconnu, ou une place trop petite pour ce qui s'y trouve ou
+    /// y est attendu.
+    pub fn limit_space(&mut self, inventory: InventoryId, capacity: u64) -> Result<(), Refusal> {
+        if inventory.0 >= self.inventories {
+            return Err(Refusal::UnknownInventory(inventory));
+        }
+        fits(inventory, self.used_space(inventory, None), capacity)?;
+        self.spaces.insert(inventory, capacity);
+        Ok(())
+    }
+
+    /// Fixe la place prise par une unité d'une ressource dans un lieu. Vaut 1 au
+    /// départ. Sans effet tant que le lieu n'a pas de place commune.
+    ///
+    /// # Errors
+    /// Refuse un stock inconnu, ou une valeur qui ferait déborder le lieu.
+    pub fn set_unit_space(
+        &mut self,
+        inventory: InventoryId,
+        resource: ResourceId,
+        size: u64,
+    ) -> Result<(), Refusal> {
+        let slot = (inventory, resource);
+        self.find(slot)?;
+        if let Some(&capacity) = self.spaces.get(&inventory) {
+            fits(
+                inventory,
+                self.used_space(inventory, Some((resource, size))),
+                capacity,
+            )?;
+        }
+        if size == 1 {
+            self.unit_spaces.remove(&slot);
+        } else {
+            self.unit_spaces.insert(slot, size);
+        }
+        Ok(())
+    }
+
+    /// Lit la place commune d'un lieu, s'il en a une.
+    pub fn space(&self, inventory: InventoryId) -> Option<Space> {
+        let capacity = *self.spaces.get(&inventory)?;
+        let used = u64::try_from(self.used_space(inventory, None)).unwrap_or(capacity);
+        Some(Space { capacity, used })
+    }
+
+    fn unit_space(&self, slot: Slot) -> u64 {
+        self.unit_spaces.get(&slot).copied().unwrap_or(1)
+    }
+
+    /// Place prise dans un lieu, en essayant une autre taille pour une ressource.
+    fn used_space(&self, inventory: InventoryId, trial: Option<(ResourceId, u64)>) -> u128 {
+        let all = (inventory, ResourceId(0))..=(inventory, ResourceId(u64::MAX));
+        self.slots
+            .range(all)
+            .map(|(&slot, balance)| {
+                let size = match trial {
+                    Some((resource, size)) if resource == slot.1 => size,
+                    _ => self.unit_space(slot),
+                };
+                // Présent et promis restent sous la capacité : leur somme tient sur 64 bits.
+                u128::from(balance.total + balance.promised) * u128::from(size)
+            })
+            .fold(0, u128::saturating_add)
+    }
+
+    /// Vérifie que des entrées, groupées par lieu, tiennent dans la place commune.
+    fn check_space(&self, outputs: &BTreeMap<Slot, u64>) -> Result<(), Refusal> {
+        if self.spaces.is_empty() {
+            return Ok(());
+        }
+        let mut needs = BTreeMap::<InventoryId, u128>::new();
+        for (&slot, &amount) in outputs {
+            let need = needs.entry(slot.0).or_default();
+            *need = need.saturating_add(u128::from(amount) * u128::from(self.unit_space(slot)));
+        }
+        for (inventory, needed) in needs {
+            if let Some(space) = self.space(inventory) {
+                fits(inventory, needed, space.free())?;
+            }
+        }
         Ok(())
     }
 
@@ -343,6 +488,7 @@ impl Stores {
         for (&slot, &amount) in &outputs {
             self.check_room(slot, amount)?;
         }
+        self.check_space(&outputs)?;
         Ok(Reservation { inputs, outputs })
     }
 
@@ -381,6 +527,7 @@ impl Stores {
     /// ressources différentes doivent le rester : sinon, leurs stocks se remplacent.
     pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         renumber(&mut self.slots, visit);
+        renumber(&mut self.unit_spaces, visit);
         for job in self.reservations.values_mut() {
             renumber(&mut job.inputs, visit);
             renumber(&mut job.outputs, visit);
@@ -429,6 +576,7 @@ impl Stores {
         let (source, target) = ((from.inventory, from.resource), (to, from.resource));
         self.check_stock(source, from.amount)?;
         self.check_room(target, from.amount)?;
+        self.check_space(&BTreeMap::from([(target, from.amount)]))?;
         self.update(&BTreeMap::from([(source, from.amount)]), |balance, amount| {
             balance.total -= amount;
         });
@@ -479,6 +627,17 @@ impl Stores {
             }
         }
     }
+}
+
+fn fits(inventory: InventoryId, needed: u128, free: u64) -> Result<(), Refusal> {
+    if needed > u128::from(free) {
+        return Err(Refusal::NotEnoughSpace {
+            inventory,
+            needed: u64::try_from(needed).unwrap_or(u64::MAX),
+            free,
+        });
+    }
+    Ok(())
 }
 
 fn renumber<T>(map: &mut BTreeMap<Slot, T>, visit: &mut dyn FnMut(&mut ResourceId)) {

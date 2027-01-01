@@ -186,6 +186,19 @@ cycles = { machine = "workshop:saw" }
 }
 
 #[test]
+fn a_shared_space_is_shown() {
+    let folder = Folder::new("space");
+    let text = read(SCENARIO)
+        + "[[inventories]]\nid = \"workshop:hold\"\ncapacity = 20\nstocks = [{ resource = \"workshop:wood\", quantity = 5, unit_space = 2 }]\n";
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) = run(&["run", &scenario, "--content", CONTENT, "--until", "5"]);
+    assert!(success, "{errors}");
+    let expected =
+        "  workshop:hold : 10 places prises sur 20\n  workshop:hold, workshop:wood : 5, dont 0 réservés\n";
+    assert!(output.contains(expected), "{output}");
+}
+
+#[test]
 fn stopped_and_finished_machines_are_described() {
     let folder = Folder::new("states");
     let text = read(SCENARIO) + "cycles = 1\n[[commands]]\nat_seconds = 50\nstop = \"workshop:saw\"\n";

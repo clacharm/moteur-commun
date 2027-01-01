@@ -15,9 +15,10 @@ use sim_resources::ResourceId;
 
 /// Version du format des sauvegardes. Les versions précédentes restent lisibles.
 ///
+/// - 3 : place commune des lieux.
 /// - 2 : priorité des machines, commandes de priorité et de nombre de cycles.
 /// - 1 : premier format.
-pub const SCHEMA_VERSION: u64 = 2;
+pub const SCHEMA_VERSION: u64 = 3;
 
 /// Fichiers de langue des erreurs, à joindre à ceux de l'application.
 pub const LOCALES: &[&str] = &[

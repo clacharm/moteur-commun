@@ -131,23 +131,38 @@ impl Builder<'_> {
     }
 
     fn inventory(&mut self, item: Item<'_>, engine: &mut Engine) {
-        self.reader.only(item.table, item.path, &["id", "stocks"]);
+        self.reader
+            .only(item.table, item.path, &["id", "capacity", "stocks"]);
         let id = engine.stores_mut().add_inventory().ok();
         if let Some(key) = self.key(item, "id") {
             self.declare(item, &key, |builder| &mut builder.places, id);
         }
+        let shared = item
+            .table
+            .contains_key("capacity")
+            .then(|| self.optional(item, "capacity", Some));
         for (at, path, table) in self.reader.tables(item.table, item.path, "stocks") {
             let path = &path;
             let stock = Item { table, at, path };
             self.reader
-                .only(table, path, &["resource", "capacity", "quantity"]);
+                .only(table, path, &["resource", "capacity", "quantity", "unit_space"]);
             let resource = self.resource(stock);
-            let capacity = self.reader.number(table, at, path, "capacity", Some);
+            // Avec une place commune, la limite propre à une ressource est facultative.
+            let capacity = if shared.is_some() && !table.contains_key("capacity") {
+                Some(u64::MAX)
+            } else {
+                self.reader.number(table, at, path, "capacity", Some)
+            };
+            let unit_space = self.optional(stock, "unit_space", Some).unwrap_or(1);
             let quantity = self.optional(stock, "quantity", Some).unwrap_or(0);
             let (Some(id), Some(resource), Some(capacity)) = (id, resource, capacity) else {
                 continue;
             };
-            let refused = match engine.stores_mut().open(id, resource, capacity, quantity) {
+            let stores = engine.stores_mut();
+            let opened = stores
+                .open(id, resource, capacity, quantity)
+                .and_then(|()| stores.set_unit_space(id, resource, unit_space));
+            let refused = match opened {
                 Ok(()) => continue,
                 Err(Refusal::AlreadyStored(..)) => {
                     ("resource", "a resource not yet listed in this inventory")
@@ -155,6 +170,11 @@ impl Builder<'_> {
                 Err(_) => ("quantity", "a quantity within the capacity"),
             };
             self.expected(stock, refused.0, refused.1);
+        }
+        if let (Some(id), Some(shared)) = (id, shared.flatten())
+            && engine.stores_mut().limit_space(id, shared).is_err()
+        {
+            self.expected(item, "capacity", "a capacity that holds all the stocks");
         }
     }
 

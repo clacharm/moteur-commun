@@ -125,6 +125,27 @@ assert_eq!(stores.balance(shop, chair).unwrap().total, 1);
 
 `check` tells you whether `reserve` would succeed, without changing anything. `holds` tells you whether an open job concerns exactly the given lines. To read the state, use `balance` (with `free` and `room`) and `pending`, the number of open jobs.
 
+To share one capacity between all the resources of an inventory, such as a hold or a warehouse, use `limit_space`. By default one unit takes one space; `set_unit_space` changes it. What is promised already takes its space.
+
+```rust
+use simwright::resources::{Line, Refusal, ResourceId, Stores};
+
+let (ore, ice) = (ResourceId(1), ResourceId(2));
+let mut stores = Stores::default();
+let (dock, hold) = (stores.add_inventory().unwrap(), stores.add_inventory().unwrap());
+stores.open(dock, ore, 100, 50).unwrap();
+stores.open(hold, ore, u64::MAX, 0).unwrap(); // no limit of its own
+stores.open(hold, ice, u64::MAX, 4).unwrap();
+stores.set_unit_space(hold, ice, 2).unwrap(); // one unit of ice takes two spaces
+stores.limit_space(hold, 20).unwrap();
+assert_eq!(stores.space(hold).unwrap().free(), 12);
+
+assert_eq!(
+    stores.transfer(Line::new(dock, ore, 15), hold),
+    Err(Refusal::NotEnoughSpace { inventory: hold, needed: 15, free: 12 })
+);
+```
+
 Room freed by the inputs does not count for the outputs: the inputs are still there during the job.
 
 ## Describe resources and recipes in files
@@ -274,6 +295,7 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
 - A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end) or `transfer = { resource, quantity, from, to }`. Its date is at least 1 second.
+- An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles` and `priority` for a machine, `quantity` for a stock (0 by default).
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.

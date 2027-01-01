@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use sim_localization::Translations;
-use sim_resources::{InventoryId, LOCALES, Line, Refusal, ReservationId, ResourceId, Stores};
+use sim_resources::{InventoryId, LOCALES, Line, Refusal, ReservationId, ResourceId, Space, Stores};
 
 const WOOD: ResourceId = ResourceId(1);
 const CHAIR: ResourceId = ResourceId(2);
@@ -217,4 +217,106 @@ fn every_short_history_keeps_the_balances() {
     }
     let (stores, a, b) = world(4, 4);
     assert!(explore(&stores, [a, b], &[], 0, 5) > 100);
+}
+
+/// Une soute de 20 places : le bois en prend 1, une chaise en prend 3.
+#[test]
+fn resources_share_the_space_of_a_place() {
+    let (mut stores, dock, hold) = world(100, 50);
+    stores.set_unit_space(hold, CHAIR, 3).unwrap();
+    stores.limit_space(hold, 20).unwrap();
+    assert_eq!(stores.space(dock), None);
+    stores.transfer(Line::new(dock, WOOD, 12), hold).unwrap();
+    assert_eq!(
+        stores.space(hold),
+        Some(Space {
+            capacity: 20,
+            used: 12
+        })
+    );
+
+    let chairs = |amount| [Line::new(hold, CHAIR, amount)];
+    let full = |needed, free| Refusal::NotEnoughSpace {
+        inventory: hold,
+        needed,
+        free,
+    };
+    assert_eq!(refused(&mut stores, |s| s.reserve(&[], &chairs(3))), full(9, 8));
+    // Une entrée promise prend déjà sa place, et l'annuler la rend.
+    let job = stores.reserve(&[], &chairs(2)).unwrap();
+    assert_eq!(stores.space(hold).unwrap().free(), 2);
+    let load = Line::new(dock, WOOD, 3);
+    assert_eq!(refused(&mut stores, |s| s.transfer(load, hold)), full(3, 2));
+    stores.release(job).unwrap();
+    assert_eq!(stores.space(hold).unwrap().free(), 8);
+    // La livraison ne change pas la place déjà comptée, le déchargement la rend.
+    let job = stores.reserve(&[], &chairs(2)).unwrap();
+    stores.complete(job).unwrap();
+    assert_eq!(stores.space(hold).unwrap().used, 18);
+    stores.transfer(Line::new(hold, WOOD, 12), dock).unwrap();
+    assert_eq!(stores.space(hold).unwrap().used, 6);
+}
+
+#[test]
+fn several_outputs_are_counted_together() {
+    let (mut stores, _, hold) = world(100, 0);
+    stores.limit_space(hold, 10).unwrap();
+    let outputs = [Line::new(hold, WOOD, 6), Line::new(hold, CHAIR, 6)];
+    assert!(stores.check(&[], &outputs[..1]).is_ok());
+    assert!(matches!(
+        refused(&mut stores, |s| s.reserve(&[], &outputs)),
+        Refusal::NotEnoughSpace {
+            needed: 12,
+            free: 10,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_space_too_small_for_its_content_is_refused() {
+    let (mut stores, dock, hold) = world(100, 50);
+    assert!(matches!(
+        refused(&mut stores, |s| s.limit_space(dock, 49)),
+        Refusal::NotEnoughSpace {
+            needed: 50,
+            free: 49,
+            ..
+        }
+    ));
+    stores.limit_space(dock, 50).unwrap();
+    assert!(matches!(
+        refused(&mut stores, |s| s.set_unit_space(dock, WOOD, 2)),
+        Refusal::NotEnoughSpace { needed: 100, .. }
+    ));
+    let iron = ResourceId(3);
+    assert!(matches!(
+        refused(&mut stores, |s| s.open(dock, iron, 10, 1)),
+        Refusal::NotEnoughSpace {
+            needed: 1,
+            free: 0,
+            ..
+        }
+    ));
+    assert_eq!(
+        refused(&mut stores, |s| s.set_unit_space(dock, iron, 2)),
+        Refusal::NotStored(dock, iron)
+    );
+    stores.set_unit_space(dock, WOOD, 0).unwrap();
+    assert_eq!(stores.space(dock).unwrap().used, 0);
+    stores.set_unit_space(dock, WOOD, 1).unwrap();
+    // Des valeurs extrêmes sont refusées sans dépassement.
+    stores.set_unit_space(hold, WOOD, u64::MAX).unwrap();
+    stores.limit_space(hold, u64::MAX).unwrap();
+    assert!(matches!(
+        refused(&mut stores, |s| s.transfer(Line::new(dock, WOOD, 50), hold)),
+        Refusal::NotEnoughSpace { needed: u64::MAX, .. }
+    ));
+    stores.transfer(Line::new(dock, WOOD, 1), hold).unwrap();
+    assert_eq!(stores.space(hold).unwrap().free(), 0);
+    let mut other = Stores::default();
+    assert_eq!(
+        refused(&mut other, |s| s.limit_space(hold, 1)),
+        Refusal::UnknownInventory(hold)
+    );
 }
