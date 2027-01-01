@@ -209,11 +209,13 @@ assert!(matches!(
 engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap();
 ```
 
-- At one date, the order is: cycles that end, appointments, commands, periodic systems, then cycles that start. Machines go in the order you added them, so the first one gets the last piece.
+- At one date, the order is: cycles that end, appointments, commands, periodic systems, then cycles that start. Machines go by priority, the smallest number first, then in the order you added them: the first one gets the last piece.
 - Inputs are reserved at the start and leave the stock at the end, when the outputs appear.
 - `Event::Blocked` comes once for each cause. A new delivery or a finished cycle wakes the machine by itself.
 - During the simulation, move goods with `Command::Transfer`: it is dated, so a replay gives the same result. It answers with `Event::Transferred` or `Event::Refused`.
 - `set_cycles(machine, Some(8))` makes a machine stop after 8 more cycles; its status is then `Done`.
+- To change the orders during the simulation, send `Command::SetPriority(machine, 2)` or `Command::SetCycles { machine, cycles: Some(8) }`. They are dated, and a cycle in progress always ends. They answer with `Event::PriorityChanged` or `Event::CyclesChanged`. Every machine starts with priority 0; `set_priority` changes it before the start.
+- A blocked machine keeps nothing for itself: a machine with a lower priority may take the pieces it waits for.
 - To share one tool or one worker between machines, make it a resource: each recipe takes 1 and gives 1 back. Give it a capacity of one more than the number you own, because the tool is still there while its return is promised.
 - `set_energy_budget` limits the total energy since the start. A cycle starts only if the whole cycle fits. `power_used` gives the power taken now.
 
@@ -270,9 +272,9 @@ let chair = catalog.resource_id("shop:chair").unwrap();
 assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
-- Machines and commands keep the order of the file: the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"` or `transfer = { resource, quantity, from, to }`. Its date is at least 1 second.
-- Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles` for a machine, `quantity` for a stock (0 by default).
+- Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end) or `transfer = { resource, quantity, from, to }`. Its date is at least 1 second.
+- Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles` and `priority` for a machine, `quantity` for a stock (0 by default).
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.
@@ -314,6 +316,7 @@ assert!(matches!(load(&saved[..saved.len() / 2], &catalog), Err(Error::Invalid(_
 - Every resource in use must be in the catalogue. The save keeps the keys, so you can add resources later. Removing or renaming one that is in use, or changing its unit, is refused with its key.
 - Machines keep the recipe they had when you saved, even if the file of recipes has changed.
 - `MachineId`, `InventoryId`, `AppointmentId` and the other identifiers stay valid. They implement the `serde` traits, so you can store them in your own state.
+- Saves made by an earlier version of the engine still load. A save from a later version is refused with `Error::Version`.
 - Events are not kept. If you need a history, record the events and your dated commands yourself.
 - To keep a state in memory only, clone the engine. `resources` lists the resources in use, and `renumber_resources` changes their identifiers; `load` already does it for you. `visit_resources` is the same tool for `Stores` and `Refusal`.
 

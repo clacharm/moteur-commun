@@ -179,10 +179,10 @@ impl Texts {
     /// Ligne d'un événement. Ce programme ne crée ni système ni rendez-vous.
     fn event(&self, names: &Names, at: SimTime, event: Event) -> Option<String> {
         let date = seconds(at);
-        let machine = |key, id, reason: &str| {
+        let machine = |key, id, detail: &str| {
             let name = machine_name(names, id);
             let arguments: [(&str, &dyn Display); 3] =
-                [("date", &date), ("machine", &name), ("reason", &reason)];
+                [("date", &date), ("machine", &name), ("reason", &detail)];
             self.say(key, &arguments)
         };
         Some(match event {
@@ -191,6 +191,9 @@ impl Texts {
             Event::Blocked(id, cause) => machine("cli.event.blocked", id, &self.say(cause.key(), &[])),
             Event::MachineChanged(id, true) => machine("cli.event.enabled", id, ""),
             Event::MachineChanged(id, false) => machine("cli.event.disabled", id, ""),
+            Event::PriorityChanged(id, priority) => machine("cli.event.priority", id, &priority.to_string()),
+            Event::CyclesChanged(id, Some(cycles)) => machine("cli.event.cycles", id, &cycles.to_string()),
+            Event::CyclesChanged(id, None) => machine("cli.event.endless", id, ""),
             Event::Transferred(_) => self.say("cli.event.transferred", &[("date", &date)]),
             Event::Refused(_, refusal) => {
                 let reason = self.say(refusal.key(), &[]);

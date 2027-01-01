@@ -7,15 +7,17 @@ Mesures du 1er janvier 2027, fin de la phase 5. Pour les refaire : `scripts/meas
 
 - **Systèmes périodiques** : moins de 0,2 µs par échéance, même avec 100 000 systèmes.
 - **Machines qui finissent ensemble** : environ 0,2 µs par événement.
-- **Machines qui finissent à des dates différentes** : le coût par événement suit leur nombre,
-  car chaque fin de cycle fait réexaminer toutes les machines. Avec des cycles de 10 à 20 s :
+- **Machines qui finissent à des dates différentes** : de 0,2 à 0,3 µs par événement, même avec
+  100 000 machines. Avec des cycles de 10 à 20 s :
 
-| Machines | Calcul pour une seconde simulée (estimation) | Usage |
-|---:|---:|---|
-| 1 000 | 0,2 ms | sans difficulté |
-| 10 000 | 16 ms | possible jusqu’à environ 60 fois la vitesse réelle |
-| 100 000 | 8,6 s | impossible en temps réel |
+| Machines | Calcul pour une seconde simulée (estimation) | Avant correction |
+|---:|---:|---:|
+| 1 000 | 0,03 ms | 0,2 ms |
+| 10 000 | 0,4 ms | 16 ms |
+| 100 000 | 4 ms | 8,6 s |
 
+- **Machines bloquées** : chaque réexamen les parcourt encore toutes. Un grand nombre de machines
+  en attente d’une ressource reste donc coûteux. Ce cas n’a pas été mesuré.
 - **Sauvegardes** : environ 160 octets par système et 500 par machine. La relecture est l’étape la
   plus lente et la plus gourmande : 0,15 s pour 10 000 machines, 1,6 s et jusqu’à 4,1 Go pour 100 000.
 
@@ -23,10 +25,26 @@ L’estimation multiplie le coût mesuré par deux événements par cycle (une f
 
 ## Pistes, si une application en a besoin
 
-1. Ne réveiller que les machines concernées par le stock, la puissance ou l’énergie qui a changé.
+1. Ne réveiller que les machines bloquées concernées par le stock, la puissance ou l’énergie qui a changé.
    Garder l’ordre de création entre elles : c’est lui qui départage.
 2. Relire la sauvegarde en une fois. Aujourd’hui, `load` analyse deux fois le texte : d’abord la
    version, puis le contenu.
+
+## Correction du 1er janvier 2027
+
+Chaque fin de cycle faisait réexaminer toutes les machines. Le moteur n’examine plus que celles qui
+n’ont pas de cycle en cours et peuvent en commencer un. Coût par événement, en ns :
+
+| Machines | Dates | Avant | Après |
+|---:|---|---:|---:|
+| 1000 | ensemble | 190 (176–197) | 230 (224–239) |
+| 10000 | ensemble | 194 (188–210) | 254 (249–263) |
+| 1000 | étalées | 1246 (1223–2020) | 230 (221–271) |
+| 10000 | étalées | 12762 (12056–15702) | 277 (243–359) |
+| 100000 | étalées | 620424 (570695–695506) | 306 (298–330) |
+
+Les machines qui finissent ensemble coûtent 20 à 30 % de plus : il faut tenir à jour la liste de celles
+qui attendent. Le tableau suivant date d’avant la correction.
 
 ## Résultats
 

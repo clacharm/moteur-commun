@@ -238,6 +238,94 @@ fn an_order_stops_after_its_cycles() {
     assert_eq!(shop.engine.set_cycles(stranger, None), Err(Error::UnknownMachine));
 }
 
+/// Deux lots attendent le même bois. Leur ordre est échangé au milieu d'un cycle.
+#[test]
+fn waiting_orders_can_be_swapped_during_a_cycle() {
+    let mut shop = Shop::new(100, 50, 2);
+    shop.engine.set_power_limit(Power::from_watts(1_000)); // un seul poste à la fois
+    let (first, second) = (shop.machines[0], shop.machines[1]);
+    for machine in [first, second] {
+        shop.engine.set_cycles(machine, Some(3)).unwrap();
+    }
+    shop.engine
+        .submit(SimTime(5 * SECOND), Command::SetPriority(first, 1))
+        .unwrap();
+    shop.run(70);
+    let starts: Vec<_> = shop
+        .log
+        .iter()
+        .filter_map(|(at, event)| match event {
+            Event::Started(id) => Some((*at, *id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (0, first),
+            (10, second),
+            (20, second),
+            (30, second),
+            (40, first),
+            (50, first)
+        ]
+    );
+    assert!(shop.log.contains(&(5, Event::PriorityChanged(first, 1))));
+    assert!(shop.log.contains(&(10, Event::Finished(first))));
+}
+
+#[test]
+fn a_priority_set_before_the_start_decides_who_is_served() {
+    let mut shop = Shop::new(2, 50, 2);
+    shop.engine.set_priority(shop.machines[0], 7).unwrap();
+    shop.run(10);
+    assert_eq!(shop.log[0], (0, Event::Started(shop.machines[1])));
+    // Répéter la même valeur ne produit aucun événement.
+    shop.engine
+        .submit(SimTime(11 * SECOND), Command::SetPriority(shop.machines[0], 7))
+        .unwrap();
+    let seen = shop.log.len();
+    shop.run(12);
+    assert_eq!(shop.log.len(), seen);
+}
+
+#[test]
+fn the_size_of_an_order_changes_at_its_date() {
+    let mut shop = Shop::new(100, 50, 1);
+    let machine = shop.machines[0];
+    for (second, cycles) in [(15, Some(1)), (55, None), (75, Some(0))] {
+        shop.engine
+            .submit(SimTime(second * SECOND), Command::SetCycles { machine, cycles })
+            .unwrap();
+    }
+    shop.run(50);
+    assert_eq!(
+        (shop.products(), shop.engine.machine(machine)),
+        (3, Some(Status::Done))
+    );
+    shop.run(100);
+    // Redémarrage à 55 s, puis fin du cycle commencé à 75 s ou avant.
+    assert_eq!(
+        (shop.products(), shop.engine.machine(machine)),
+        (5, Some(Status::Done))
+    );
+    assert!(shop.log.contains(&(55, Event::CyclesChanged(machine, None))));
+    let stranger = Shop::new(1, 1, 3).machines[2];
+    for command in [
+        Command::SetPriority(stranger, 1),
+        Command::SetCycles {
+            machine: stranger,
+            cycles: None,
+        },
+    ] {
+        assert_eq!(
+            shop.engine.submit(SimTime(200 * SECOND), command),
+            Err(Error::UnknownMachine)
+        );
+    }
+    assert_eq!(shop.engine.set_priority(stranger, 1), Err(Error::UnknownMachine));
+}
+
 /// Un outil unique : il est pris au début et rendu à la fin.
 #[test]
 fn two_recipes_share_one_tool() {

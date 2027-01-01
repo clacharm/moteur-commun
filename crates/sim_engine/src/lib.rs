@@ -35,6 +35,16 @@ pub enum Command {
     SetEnabled(SystemId, bool),
     /// Met en service ou arrête une machine. Le cycle en cours se termine.
     SetMachine(MachineId, bool),
+    /// Fixe le rang de départ d'une machine, le plus petit d'abord. Le cycle en
+    /// cours se termine.
+    SetPriority(MachineId, u32),
+    /// Fixe le nombre de cycles encore à commencer. Le cycle en cours se termine.
+    SetCycles {
+        /// Machine concernée.
+        machine: MachineId,
+        /// Nombre de cycles, ou `None` : sans fin.
+        cycles: Option<u64>,
+    },
     /// Déplace une quantité libre vers un autre lieu.
     Transfer(Line, InventoryId),
 }
@@ -58,6 +68,10 @@ pub enum Event {
     Blocked(MachineId, Blocked),
     /// Une machine est mise en service ou arrêtée.
     MachineChanged(MachineId, bool),
+    /// Le rang de départ d'une machine a changé.
+    PriorityChanged(MachineId, u32),
+    /// Le nombre de cycles encore à commencer a été fixé.
+    CyclesChanged(MachineId, Option<u64>),
     /// Un transfert demandé a été fait.
     Transferred(Sequence),
     /// Un transfert demandé était impossible à sa date. Rien n'a changé.
@@ -368,7 +382,11 @@ impl Engine {
             Command::SetEnabled(id, _) if !self.systems.contains_key(&id) => {
                 return Err(Error::UnknownSystem);
             }
-            Command::SetMachine(id, _) if self.factory.status(id).is_none() => {
+            Command::SetMachine(id, _)
+            | Command::SetPriority(id, _)
+            | Command::SetCycles { machine: id, .. }
+                if self.factory.status(id).is_none() =>
+            {
                 return Err(Error::UnknownMachine);
             }
             _ => {}
@@ -425,7 +443,8 @@ impl Engine {
     }
 
     /// Fixe le nombre de cycles encore à commencer, pour une commande de taille
-    /// connue. `None` : sans fin. Le cycle en cours n'est pas compté.
+    /// connue. `None` : sans fin. Le cycle en cours n'est pas compté. Pendant la
+    /// simulation, préférer [`Command::SetCycles`], qui est datée.
     ///
     /// # Errors
     /// Refuse une machine inconnue.
@@ -434,6 +453,21 @@ impl Engine {
             return Err(Error::UnknownMachine);
         }
         self.changed = true;
+        Ok(())
+    }
+
+    /// Fixe le rang de départ d'une machine : la plus petite valeur se sert
+    /// d'abord, puis l'ordre de création départage. Vaut 0 au départ. Pendant la
+    /// simulation, préférer [`Command::SetPriority`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse une machine inconnue.
+    pub fn set_priority(&mut self, id: MachineId, priority: u32) -> Result<(), Error> {
+        let changed = self
+            .factory
+            .set_priority(id, priority)
+            .ok_or(Error::UnknownMachine)?;
+        self.changed |= changed;
         Ok(())
     }
 
@@ -515,7 +549,11 @@ impl Engine {
             }
             let valid = match *action {
                 Action::Apply(Command::SetEnabled(id, _)) => self.systems.contains_key(&id),
-                Action::Apply(Command::SetMachine(id, _)) => self.factory.status(id).is_some(),
+                Action::Apply(
+                    Command::SetMachine(id, _)
+                    | Command::SetPriority(id, _)
+                    | Command::SetCycles { machine: id, .. },
+                ) => self.factory.status(id).is_some(),
                 Action::Apply(Command::Transfer(..)) => true,
                 Action::Update(id) => {
                     updates.insert(id)
@@ -644,6 +682,18 @@ impl Engine {
                 if self.factory.set_enabled(id, enabled) == Some(true) {
                     self.changed = true;
                     emit(self.now, Event::MachineChanged(id, enabled));
+                }
+            }
+            Command::SetPriority(id, priority) => {
+                if self.factory.set_priority(id, priority) == Some(true) {
+                    self.changed = true;
+                    emit(self.now, Event::PriorityChanged(id, priority));
+                }
+            }
+            Command::SetCycles { machine, cycles } => {
+                if self.factory.set_cycles(machine, cycles) {
+                    self.changed = true;
+                    emit(self.now, Event::CyclesChanged(machine, cycles));
                 }
             }
             Command::Transfer(line, to) => match self.stores.transfer(line, to) {

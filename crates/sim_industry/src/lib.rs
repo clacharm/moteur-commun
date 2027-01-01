@@ -1,7 +1,7 @@
 //! Recettes, machines et cycles de fabrication.
 //!
 //! [`Factory`] ne connaît pas l'horloge : `sim_engine` lui donne la date. Les
-//! machines sont toujours examinées dans l'ordre de leur création.
+//! machines sont examinées par priorité, puis dans l'ordre de leur création.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,10 +103,18 @@ struct Machine {
     inputs: Vec<Line>,
     outputs: Vec<Line>,
     enabled: bool,
+    /// Rang de départ, le plus petit d'abord.
+    priority: u32,
     /// Cycles encore à commencer. `None` : sans fin.
     remaining: Option<u64>,
     job: Option<Job>,
     blocked: Option<Blocked>,
+}
+
+impl Machine {
+    fn is_waiting(&self) -> bool {
+        self.job.is_none() && self.enabled && self.remaining != Some(0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +141,9 @@ struct MachineImage {
     duration: SimDuration,
     power: Power,
     enabled: bool,
+    // Absente des sauvegardes de version 1.
+    #[serde(default)]
+    priority: u32,
     remaining: Option<u64>,
     inputs: Vec<Line>,
     outputs: Vec<Line>,
@@ -160,6 +171,7 @@ impl From<Factory> for FactoryImage {
                     duration: machine.recipe.duration,
                     power: machine.recipe.power,
                     enabled: machine.enabled,
+                    priority: machine.priority,
                     remaining: machine.remaining,
                     inputs: machine.inputs,
                     outputs: machine.outputs,
@@ -216,11 +228,13 @@ impl TryFrom<FactoryImage> for Factory {
                     inputs: saved.inputs,
                     outputs: saved.outputs,
                     enabled: saved.enabled,
+                    priority: saved.priority,
                     remaining: saved.remaining,
                     job,
                     blocked: saved.blocked,
                 },
             );
+            factory.update_waiting(id);
         }
         Ok(factory)
     }
@@ -231,6 +245,9 @@ impl TryFrom<FactoryImage> for Factory {
 #[serde(try_from = "FactoryImage", into = "FactoryImage")]
 pub struct Factory {
     machines: BTreeMap<MachineId, Machine>,
+    /// Machines sans cycle en cours qui peuvent encore en commencer un, dans l'ordre
+    /// des départs. Les autres ne coûtent rien à l'examen.
+    waiting: BTreeSet<(u32, MachineId)>,
     finishes: BTreeSet<(SimTime, MachineId)>,
     power_limit: Option<Power>,
     power_used: Power,
@@ -253,6 +270,7 @@ impl Factory {
         // Un identifiant par machine en mémoire : 64 bits suffisent toujours.
         let id = MachineId(self.machines.len() as u64);
         let (inputs, outputs) = (lines(from, &recipe.inputs), lines(to, &recipe.outputs));
+        self.waiting.insert((0, id));
         self.machines.insert(
             id,
             Machine {
@@ -260,6 +278,7 @@ impl Factory {
                 inputs,
                 outputs,
                 enabled: true,
+                priority: 0,
                 remaining: None,
                 job: None,
                 blocked: None,
@@ -287,6 +306,7 @@ impl Factory {
         machine.enabled = enabled;
         if changed {
             machine.blocked = None;
+            self.update_waiting(id);
         }
         Some(changed)
     }
@@ -299,7 +319,31 @@ impl Factory {
         };
         machine.remaining = cycles;
         machine.blocked = None;
+        self.update_waiting(id);
         true
+    }
+
+    /// Fixe le rang de départ : la plus petite valeur commence d'abord, puis l'ordre
+    /// de création départage. Vaut 0 au départ. Le cycle en cours continue. Renvoie
+    /// `None` si la machine est inconnue, sinon indique si son rang a changé.
+    pub fn set_priority(&mut self, id: MachineId, priority: u32) -> Option<bool> {
+        let machine = self.machines.get_mut(&id)?;
+        let previous = std::mem::replace(&mut machine.priority, priority);
+        self.waiting.remove(&(previous, id));
+        self.update_waiting(id);
+        Some(previous != priority)
+    }
+
+    /// Range une machine parmi celles à examiner, ou l'en retire.
+    fn update_waiting(&mut self, id: MachineId) {
+        if let Some(machine) = self.machines.get(&id) {
+            let place = (machine.priority, id);
+            if machine.is_waiting() {
+                self.waiting.insert(place);
+            } else {
+                self.waiting.remove(&place);
+            }
+        }
     }
 
     /// Lit l'état d'une machine.
@@ -388,18 +432,22 @@ impl Factory {
             // L'engagement appartient à cette machine et ne se clôt qu'ici.
             let closed = stores.complete(job.reservation);
             debug_assert!(closed.is_ok(), "{closed:?}");
+            if machine.is_waiting() {
+                self.waiting.insert((machine.priority, id));
+            }
             finished.push(id);
         }
         finished
     }
 
-    /// Démarre chaque machine en service qui dispose de tout.
+    /// Démarre chaque machine en service qui dispose de tout, par priorité puis par
+    /// ordre de création.
     pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change> {
         let mut changes = Vec::new();
-        for (&id, machine) in &mut self.machines {
-            if machine.job.is_some() || !machine.enabled || machine.remaining == Some(0) {
-                continue;
-            }
+        self.waiting.retain(|&(_, id)| {
+            let Some(machine) = self.machines.get_mut(&id) else {
+                return false;
+            };
             let recipe = &machine.recipe;
             let supply = Supply {
                 power_free: self
@@ -448,7 +496,8 @@ impl Factory {
                     machine.blocked = Some(cause);
                 }
             }
-        }
+            machine.is_waiting()
+        });
         changes
     }
 }

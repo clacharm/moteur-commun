@@ -159,6 +159,33 @@ stocks = [{ resource = "workshop:product", capacity = 5 }]
 }
 
 #[test]
+fn changed_orders_are_written() {
+    let folder = Folder::new("orders");
+    let text = read(SCENARIO)
+        + r#"[[commands]]
+at_seconds = 1
+priority = { machine = "workshop:saw", value = 4 }
+[[commands]]
+at_seconds = 2
+cycles = { machine = "workshop:saw", value = 2 }
+[[commands]]
+at_seconds = 3
+cycles = { machine = "workshop:saw" }
+"#;
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) =
+        run(&["run", &scenario, "--content", CONTENT, "--until", "5", "--events"]);
+    assert!(success, "{errors}");
+    for line in [
+        "1 s, workshop:saw : priorité 4",
+        "2 s, workshop:saw : cycles restants fixés à 2",
+        "3 s, workshop:saw : cycles sans fin",
+    ] {
+        assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+    }
+}
+
+#[test]
 fn stopped_and_finished_machines_are_described() {
     let folder = Folder::new("states");
     let text = read(SCENARIO) + "cycles = 1\n[[commands]]\nat_seconds = 50\nstop = \"workshop:saw\"\n";

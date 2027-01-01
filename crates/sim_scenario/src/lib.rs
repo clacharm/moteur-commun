@@ -159,13 +159,19 @@ impl Builder<'_> {
     }
 
     fn machine(&mut self, item: Item<'_>, engine: &mut Engine) {
-        self.reader
-            .only(item.table, item.path, &["id", "recipe", "from", "to", "cycles"]);
+        self.reader.only(
+            item.table,
+            item.path,
+            &["id", "recipe", "from", "to", "cycles", "priority"],
+        );
         let key = self.key(item, "id");
         let recipe = self.recipe(item);
         let from = self.find(item, "from", |builder| &builder.places);
         let to = self.find(item, "to", |builder| &builder.places);
         let cycles = self.optional(item, "cycles", Some);
+        let priority = self
+            .optional(item, "priority", |value| u32::try_from(value).ok())
+            .unwrap_or(0);
         let mut id = None;
         if let (Some(recipe), Some(from), Some(to)) = (recipe, from, to) {
             // Sans cette vérification, la machine resterait bloquée pour toujours.
@@ -176,7 +182,11 @@ impl Builder<'_> {
                 }
             }
             let machine = engine.add_machine(recipe, from, to);
-            id = engine.set_cycles(machine, cycles).is_ok().then_some(machine);
+            id = engine
+                .set_cycles(machine, cycles)
+                .and_then(|()| engine.set_priority(machine, priority))
+                .is_ok()
+                .then_some(machine);
         }
         if let Some(key) = key {
             self.declare(item, &key, |builder| &mut builder.machines, id);
@@ -184,11 +194,11 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 3] = ["start", "stop", "transfer"];
+        const ACTIONS: [&str; 5] = ["start", "stop", "priority", "cycles", "transfer"];
         self.reader.only(
             item.table,
             item.path,
-            &["at_seconds", "start", "stop", "transfer"],
+            &["at_seconds", "start", "stop", "priority", "cycles", "transfer"],
         );
         // La date 0 est close dès le départ : la première seconde est la première date possible.
         let date = self
@@ -202,11 +212,12 @@ impl Builder<'_> {
             .collect();
         let command = match chosen[..] {
             ["transfer"] => self.transfer(item),
+            [name @ ("priority" | "cycles")] => self.setting(item, name),
             [name] => self
                 .find(item, name, |builder| &builder.machines)
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
-                let expected = Problem::Expected("exactly one of start, stop and transfer");
+                let expected = Problem::Expected("exactly one of start, stop, priority, cycles and transfer");
                 self.reader.report(item.at, item.path, expected);
                 None
             }
@@ -218,15 +229,44 @@ impl Builder<'_> {
         }
     }
 
+    /// Table qui contient les détails d'une commande.
+    fn details<'t>(&mut self, item: Item<'t>, name: &str, path: &'t str) -> Option<Item<'t>> {
+        let value = item.table.get(name)?;
+        let at = value.span().start;
+        let table = value.get_ref().as_table();
+        if table.is_none() {
+            self.reader.report(at, path, Problem::Expected("a table"));
+        }
+        Some(Item {
+            table: table?,
+            at,
+            path,
+        })
+    }
+
+    /// Réglage d'une machine. Sans `value`, le nombre de cycles devient illimité.
+    fn setting(&mut self, item: Item<'_>, name: &str) -> Option<Command> {
+        let path = &join(item.path, name);
+        let item = self.details(item, name, path)?;
+        self.reader.only(item.table, path, &["machine", "value"]);
+        let machine = self.find(item, "machine", |builder| &builder.machines);
+        if name == "cycles" {
+            let cycles = self.optional(item, "value", Some);
+            return Some(Command::SetCycles {
+                machine: machine?,
+                cycles,
+            });
+        }
+        let value = self.reader.number(item.table, item.at, path, "value", |value| {
+            u32::try_from(value).ok()
+        });
+        Some(Command::SetPriority(machine?, value?))
+    }
+
     fn transfer(&mut self, item: Item<'_>) -> Option<Command> {
         let path = &join(item.path, "transfer");
-        let value = item.table.get("transfer")?;
-        let at = value.span().start;
-        let Some(table) = value.get_ref().as_table() else {
-            self.reader.report(at, path, Problem::Expected("a table"));
-            return None;
-        };
-        let item = Item { table, at, path };
+        let item = self.details(item, "transfer", path)?;
+        let Item { table, at, .. } = item;
         self.reader
             .only(table, path, &["resource", "quantity", "from", "to"]);
         let resource = self.resource(item);
