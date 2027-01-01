@@ -1,0 +1,53 @@
+---
+nom: Moteur commun
+resume: Bibliothèque Rust de simulation déterministe, sans écran, réutilisable par toute application.
+categorie: bibliothèque
+etat: en développement
+niveau: 3
+version: 0.1.0
+prochaine_etape: phase 2, unités, stocks avec réservation et premier catalogue de contenus.
+verifie_le: 2027-01-01
+---
+
+# Moteur commun : fiche d'état
+
+## À quoi il sert
+
+Faire évoluer un monde simulé de façon reproductible, sans interface graphique. Le moteur est indépendant des applications qui l'utilisent.
+
+## Où il en est
+
+**Fait** : phase 1 sur 6 (horloge, agenda, systèmes périodiques, commandes datées, pause, pas à pas, vitesse) ; textes traduits en français et en anglais, un fichier TOML par langue.
+
+**Reste à faire** : phases 2 à 6, voir [les spécifications](specifications.md). Les pluriels et le format des nombres ne sont pas gérés par les traductions.
+
+## Technique
+
+Rust 1.89 au minimum, édition 2024. Trois bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_localization`. Seule dépendance directe : `toml`.
+
+## Lancer et tester
+
+`cargo test --workspace --locked`, et `scripts/ci.sh` pour tous les contrôles.
+
+## Dépôts et mise en service
+
+Dépôt public : [clacharm/moteur-commun](https://github.com/clacharm/moteur-commun). Aucune version publiée.
+
+## Documents
+
+| Document | Présent |
+|---|---|
+| README | oui, [README.md](../README.md), en anglais |
+| CHANGELOG | oui, [CHANGELOG.md](../CHANGELOG.md), en anglais |
+| CONTRIBUTING | oui, [CONTRIBUTING.md](../CONTRIBUTING.md), en anglais |
+| LICENSE | oui, GPL-3.0-or-later |
+
+## Points à surveiller
+
+- L'interface publique va changer.
+- La branche `main` n'est pas encore protégée sur GitHub.
+- Tests exécutés sur macOS et Linux ; Windows vérifié par compilation seulement.
+
+## Historique de la fiche
+
+- 2027-01-01 : création.
