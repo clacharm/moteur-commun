@@ -298,7 +298,12 @@ inutiles. Un outil limité à 63 bits ne lira pas ces fichiers. Ne sont enregist
 qui ne se recalculent pas : réservations, puissance prise, énergie engagée et dates de fin sont
 reconstruites puis vérifiées. Une table finale révèle un fichier tronqué. Le journal des
 événements et des commandes reste à la charge de l’application, le rejeu n’est pas livré.
-Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec une priorité nulle.
+Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec une priorité nulle. Le format 3 ajoute la place
+commune des lieux.
+
+**Décision du 1er janvier 2027, place commune.** Un lieu peut limiter la place totale de ses ressources,
+en plus de la capacité de chacune. La place par unité est un entier choisi par l’application. Une entrée
+promise compte dès sa réservation, et la place rendue par les entrées d’un travail ne compte qu’à sa fin.
 
 **Décision du 1er janvier 2027, ordre des machines.** À une même date, les machines partent par
 priorité croissante, puis par ordre de création. Priorité et nombre de cycles changent par commandes

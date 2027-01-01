@@ -214,6 +214,14 @@ impl Texts {
         );
         println!("\n{}", self.say("cli.stocks", &[]));
         for (place, id) in &world.names.inventories {
+            if let Some(space) = engine.stores().space(*id) {
+                let arguments: [(&str, &dyn Display); 3] = [
+                    ("place", place),
+                    ("used", &space.used),
+                    ("capacity", &space.capacity),
+                ];
+                println!("  {}", self.say("cli.space", &arguments));
+            }
             for resource in world.catalog.resources() {
                 let balance = world
                     .catalog
@@ -227,7 +235,13 @@ impl Texts {
                         ("capacity", &balance.capacity),
                         ("reserved", &balance.reserved),
                     ];
-                    println!("  {}", self.say("cli.stock", &arguments));
+                    // Sans limite propre, seule la place commune compte.
+                    let key = if balance.capacity == u64::MAX {
+                        "cli.stock.unlimited"
+                    } else {
+                        "cli.stock"
+                    };
+                    println!("  {}", self.say(key, &arguments));
                 }
             }
         }

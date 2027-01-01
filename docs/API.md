@@ -121,6 +121,14 @@ pub struct Balance {
 pub fn free(&self) -> u64
 pub fn room(&self) -> u64
 
+pub struct Space {
+    pub capacity: u64,
+    pub used: u64,
+}
+
+// impl Space
+pub fn free(&self) -> u64
+
 pub enum Refusal {
     UnknownInventory(InventoryId),
     NotStored(InventoryId, ResourceId),
@@ -135,6 +143,11 @@ pub enum Refusal {
     NotEnoughRoom {
         needed: Line,
         room: u64,
+    },
+    NotEnoughSpace {
+        inventory: InventoryId,
+        needed: u64,
+        free: u64,
     },
     Overflow,
 }
@@ -156,6 +169,14 @@ pub fn open(
     capacity: u64,
     initial: u64,
 ) -> Result<(), Refusal>
+pub fn limit_space(&mut self, inventory: InventoryId, capacity: u64) -> Result<(), Refusal>
+pub fn set_unit_space(
+    &mut self,
+    inventory: InventoryId,
+    resource: ResourceId,
+    size: u64,
+) -> Result<(), Refusal>
+pub fn space(&self, inventory: InventoryId) -> Option<Space>
 pub fn balance(&self, inventory: InventoryId, resource: ResourceId) -> Option<Balance>
 pub fn pending(&self) -> usize
 pub fn check(&self, inputs: &[Line], outputs: &[Line]) -> Result<(), Refusal>

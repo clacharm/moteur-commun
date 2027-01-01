@@ -174,6 +174,59 @@ cycles = { machine = "workshop:lathe" }
 }
 
 #[test]
+fn a_place_can_share_its_capacity() {
+    let hold = r#"
+[[inventories]]
+id = "workshop:hold"
+capacity = 20
+stocks = [
+    { resource = "workshop:wood", quantity = 5 },
+    { resource = "workshop:product", quantity = 2, unit_space = 3 },
+]
+[[commands]]
+at_seconds = 1
+transfer = { resource = "workshop:wood", quantity = 9, from = "workshop:yard", to = "workshop:hold" }
+[[commands]]
+at_seconds = 2
+transfer = { resource = "workshop:wood", quantity = 1, from = "workshop:yard", to = "workshop:hold" }
+"#;
+    let mut scenario = load(&(REFERENCE.to_owned() + hold));
+    let place = scenario.names.inventories["workshop:hold"];
+    assert_eq!(scenario.engine.stores().space(place).unwrap().free(), 9);
+    let log = run(&mut scenario.engine, 5);
+    assert!(
+        log.iter()
+            .any(|(at, event)| *at == 1 && matches!(event, Event::Transferred(_)))
+    );
+    assert!(log.iter().any(|(at, event)| *at == 2
+        && matches!(
+            event,
+            Event::Refused(
+                _,
+                Refusal::NotEnoughSpace {
+                    needed: 1,
+                    free: 0,
+                    ..
+                }
+            )
+        )));
+    for (capacity, expected) in [
+        (
+            "capacity = 10",
+            "inventories[2].capacity: expected a capacity that holds all the stocks",
+        ),
+        (
+            "capacity = -1",
+            "inventories[2].capacity: expected a whole number within limits",
+        ),
+    ] {
+        let found = errors(&(REFERENCE.to_owned() + &hold.replace("capacity = 20", capacity)));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with(expected), "{found:?}");
+    }
+}
+
+#[test]
 fn limits_and_cycles_are_optional() {
     let text = REFERENCE.replace(
         "power_limit_w = 1000",

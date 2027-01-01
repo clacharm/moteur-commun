@@ -422,3 +422,35 @@ fn a_cycle_beyond_the_horizon_does_not_start() {
     assert_eq!(shop.blocked(), Blocked::Overflow);
     assert_eq!(shop.wood().reserved, 0);
 }
+
+/// L'étagère accepte 50 produits, mais sa place commune n'en laisse entrer que deux.
+#[test]
+fn a_machine_waits_for_shared_space_and_restarts() {
+    let mut shop = Shop::new(100, 50, 1);
+    let (yard, shelf) = (shop.yard, shop.shelf);
+    let stores = shop.engine.stores_mut();
+    stores.open(yard, PRODUCT, 10, 0).unwrap();
+    stores.set_unit_space(shelf, PRODUCT, 3).unwrap();
+    stores.limit_space(shelf, 7).unwrap();
+    shop.engine
+        .submit(
+            SimTime(35 * SECOND),
+            Command::Transfer(Line::new(shelf, PRODUCT, 1), yard),
+        )
+        .unwrap();
+    shop.run(30);
+    assert_eq!(shop.products(), 2);
+    assert_eq!(
+        shop.blocked(),
+        Blocked::Stores(Refusal::NotEnoughSpace {
+            inventory: shelf,
+            needed: 3,
+            free: 1
+        })
+    );
+    // Le départ d'un produit libère la place, et la machine repart aussitôt.
+    shop.run(44);
+    assert!(shop.log.contains(&(35, Event::Started(shop.machines[0]))));
+    shop.run(45);
+    assert_eq!(shop.products(), 2);
+}
