@@ -21,10 +21,13 @@ use sim_core::SimDuration;
 use sim_industry::Recipe;
 use sim_resources::ResourceId;
 use sim_units::{Mass, Power};
-use toml::Spanned;
-use toml::de::{DeTable, DeValue};
+use toml::de::DeTable;
 
-/// Version du format des fichiers de contenu.
+pub mod reader;
+
+use reader::{Reader, integer, is_key, is_name, join};
+
+/// Version du format des fichiers de contenu et de scénario.
 pub const SCHEMA_VERSION: u64 = 1;
 
 /// Ce que compte une unité de stock.
@@ -87,6 +90,8 @@ pub enum Problem {
     Expected(&'static str),
     /// Aucune ressource ne porte cette clé.
     UnknownResource(String),
+    /// Rien ne porte cette clé à cet endroit : recette, stock ou machine.
+    NotFound(String),
     /// Clé déjà définie ailleurs.
     Duplicate {
         /// Fichier de la première définition.
@@ -108,6 +113,7 @@ impl fmt::Display for Diagnostic {
             Problem::Unknown => f.write_str("unknown field"),
             Problem::Expected(what) => write!(f, "expected {what}"),
             Problem::UnknownResource(key) => write!(f, "no resource is called \"{key}\""),
+            Problem::NotFound(key) => write!(f, "nothing of this kind is called \"{key}\""),
             Problem::Duplicate { file, line } => write!(f, "already defined in {file}:{line}"),
         }
     }
@@ -131,11 +137,7 @@ impl Catalog {
         let mut problems = Vec::new();
         let (mut resources, mut recipes) = (Vec::new(), Vec::new());
         for (file, text) in files {
-            let mut reader = Reader {
-                file,
-                text,
-                problems: &mut problems,
-            };
+            let mut reader = Reader::new(file, text, &mut problems);
             reader.document(&mut resources, &mut recipes);
         }
         let resources = unique(resources, &mut problems);
@@ -249,55 +251,12 @@ fn unique<T>(mut found: Vec<Found<T>>, problems: &mut Vec<Diagnostic>) -> Vec<Fo
     kept
 }
 
-struct Reader<'a> {
-    file: &'a str,
-    text: &'a str,
-    problems: &'a mut Vec<Diagnostic>,
-}
-
 impl Reader<'_> {
-    fn report(&mut self, at: usize, path: &str, problem: Problem) {
-        let line = self.line(at);
-        self.problems.push(Diagnostic {
-            file: self.file.to_owned(),
-            line,
-            path: path.to_owned(),
-            problem,
-        });
-    }
-
-    fn line(&self, at: usize) -> usize {
-        1 + self
-            .text
-            .as_bytes()
-            .iter()
-            .take(at)
-            .filter(|byte| **byte == b'\n')
-            .count()
-    }
-
     fn document(&mut self, resources: &mut Vec<Found<Resource>>, recipes: &mut Vec<Found<Draft>>) {
-        let root = match DeTable::parse(self.text) {
-            Ok(root) => root,
-            Err(error) => {
-                let at = error.span().map_or(0, |span| span.start);
-                self.report(at, "", Problem::Syntax(error.message().to_owned()));
-                return;
-            }
+        let Some(root) = self.root() else {
+            return;
         };
-        let root = root.get_ref();
-        // Un autre format peut avoir d'autres champs : ne pas juger la suite.
-        match self.field(root, 0, "", "schema_version") {
-            Some(version) if integer(version) != Some(SCHEMA_VERSION) => {
-                self.report(
-                    version.span().start,
-                    "schema_version",
-                    Problem::Expected("the supported version, 1"),
-                );
-                return;
-            }
-            _ => {}
-        }
+        let root = &root;
         self.only(root, "", &["schema_version", "resources", "recipes"]);
         for (at, path, table) in self.tables(root, "", "resources") {
             if let Some(value) = self.resource(table, at, &path) {
@@ -313,37 +272,11 @@ impl Reader<'_> {
 
     fn found<T>(&self, at: usize, key: String, value: T) -> Found<T> {
         Found {
-            file: self.file.to_owned(),
+            file: self.file().to_owned(),
             line: self.line(at),
             key,
             value,
         }
-    }
-
-    /// Tables d'une liste facultative, avec leur position et leur chemin.
-    fn tables<'t, 'i>(
-        &mut self,
-        parent: &'t DeTable<'i>,
-        path: &str,
-        name: &str,
-    ) -> Vec<(usize, String, &'t DeTable<'i>)> {
-        let path = join(path, name);
-        let Some(list) = parent.get(name) else {
-            return Vec::new();
-        };
-        let DeValue::Array(items) = list.get_ref() else {
-            self.report(list.span().start, &path, Problem::Expected("a list of tables"));
-            return Vec::new();
-        };
-        let mut tables = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            let (at, path) = (item.span().start, format!("{path}[{index}]"));
-            match item.get_ref() {
-                DeValue::Table(table) => tables.push((at, path, table)),
-                _ => self.report(at, &path, Problem::Expected("a table")),
-            }
-        }
-        tables
     }
 
     fn recipe(&mut self, table: &DeTable<'_>, at: usize, path: &str) -> Option<(String, Draft)> {
@@ -397,27 +330,6 @@ impl Reader<'_> {
         amounts
     }
 
-    /// Nombre entier obligatoire, accepté par une conversion.
-    fn number<T>(
-        &mut self,
-        table: &DeTable<'_>,
-        at: usize,
-        path: &str,
-        name: &str,
-        convert: impl Fn(u64) -> Option<T>,
-    ) -> Option<T> {
-        let value = self.field(table, at, path, name)?;
-        let number = integer(value).and_then(convert);
-        if number.is_none() {
-            self.report(
-                value.span().start,
-                &join(path, name),
-                Problem::Expected("a whole number within limits"),
-            );
-        }
-        number
-    }
-
     fn resource(&mut self, table: &DeTable<'_>, at: usize, path: &str) -> Option<Resource> {
         self.only(table, path, &["id", "unit", "quantum_mg"]);
         let key = self.text(table, at, path, "id", is_key, "a key such as \"workshop:plank\"");
@@ -445,73 +357,4 @@ impl Reader<'_> {
             measure: measure?,
         })
     }
-
-    fn field<'t, 'i>(
-        &mut self,
-        table: &'t DeTable<'i>,
-        at: usize,
-        path: &str,
-        name: &str,
-    ) -> Option<&'t Spanned<DeValue<'i>>> {
-        let value = table.get(name);
-        if value.is_none() {
-            self.report(at, &join(path, name), Problem::Missing);
-        }
-        value
-    }
-
-    fn text(
-        &mut self,
-        table: &DeTable<'_>,
-        at: usize,
-        path: &str,
-        name: &str,
-        valid: fn(&str) -> bool,
-        expected: &'static str,
-    ) -> Option<String> {
-        let value = self.field(table, at, path, name)?;
-        match value.get_ref() {
-            DeValue::String(text) if valid(text) => Some(text.to_string()),
-            _ => {
-                self.report(value.span().start, &join(path, name), Problem::Expected(expected));
-                None
-            }
-        }
-    }
-
-    fn only(&mut self, table: &DeTable<'_>, path: &str, known: &[&str]) {
-        for name in table.keys() {
-            if !known.contains(&name.get_ref().as_ref()) {
-                self.report(name.span().start, &join(path, name.get_ref()), Problem::Unknown);
-            }
-        }
-    }
-}
-
-fn join(path: &str, name: &str) -> String {
-    if path.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{path}.{name}")
-    }
-}
-
-fn integer(value: &Spanned<DeValue<'_>>) -> Option<u64> {
-    let DeValue::Integer(number) = value.get_ref() else {
-        return None;
-    };
-    u64::from_str_radix(number.as_str(), number.radix()).ok()
-}
-
-/// Minuscules ASCII, chiffres et tirets bas, en commençant par une lettre.
-fn is_name(text: &str) -> bool {
-    text.starts_with(|first: char| first.is_ascii_lowercase())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
-fn is_key(text: &str) -> bool {
-    text.split_once(':')
-        .is_some_and(|(space, name)| is_name(space) && is_name(name))
 }

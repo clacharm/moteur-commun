@@ -27,10 +27,11 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
 | Save a game and load it again | `persistence::{save, load, write_file}` |
 | Describe resources and recipes in files | `content::Catalog` |
+| Describe the start of a simulation in a file | `scenario::Scenario` |
 | Compute with mass, power or energy | `units::{Mass, Power, Energy}` |
 | Show texts in several languages | `localization::Translations` |
 
-**Not available yet:** scenarios, transport, money, agents, heat, wear of machines, net requirements of an order. Do not look for them in the code, and do not assume they exist. The roadmap is in the README.
+**Not available yet:** dates and objectives in scenarios, transport, money, agents, heat, wear of machines, net requirements of an order. Do not look for them in the code, and do not assume they exist. The roadmap is in the README.
 
 ## Rules to know
 
@@ -215,6 +216,66 @@ engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap()
 - `set_cycles(machine, Some(8))` makes a machine stop after 8 more cycles; its status is then `Done`.
 - To share one tool or one worker between machines, make it a resource: each recipe takes 1 and gives 1 back. Give it a capacity of one more than the number you own, because the tool is still there while its return is promised.
 - `set_energy_budget` limits the total energy since the start. A cycle starts only if the whole cycle fits. `power_used` gives the power taken now.
+
+## Describe the start in a file
+
+A scenario lists the stocks, the machines and the dated commands of a start. It uses the keys of a catalogue. Loading it gives an engine at date 0.
+
+```rust
+use simwright::content::Catalog;
+use simwright::engine::SimTime;
+use simwright::scenario::Scenario;
+
+let content = r#"
+schema_version = 1
+[[resources]]
+id = "shop:wood"
+unit = "piece"
+[[resources]]
+id = "shop:chair"
+unit = "piece"
+[[recipes]]
+id = "shop:make_chair"
+duration_seconds = 10
+inputs = [{ resource = "shop:wood", quantity = 4 }]
+outputs = [{ resource = "shop:chair", quantity = 1 }]
+"#;
+let start = r#"
+schema_version = 1
+id = "shop:first_day"
+
+[[inventories]]
+id = "shop:shelf"
+stocks = [
+    { resource = "shop:wood", capacity = 100, quantity = 40 },
+    { resource = "shop:chair", capacity = 20 },
+]
+
+[[machines]]
+id = "shop:saw"
+recipe = "shop:make_chair"
+from = "shop:shelf"
+to = "shop:shelf"
+
+[[commands]]
+at_seconds = 25
+stop = "shop:saw"
+"#;
+let catalog = Catalog::load([("content.toml", content)]).unwrap();
+let mut scenario = Scenario::load("start.toml", start, &catalog).unwrap();
+scenario.engine.run_until(SimTime(60_000_000_000), |_, _| {}).unwrap();
+
+let shelf = scenario.names.inventories["shop:shelf"]; // from a key to an identifier
+let chair = catalog.resource_id("shop:chair").unwrap();
+assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
+```
+
+- Machines and commands keep the order of the file: the first machine gets the last piece.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"` or `transfer = { resource, quantity, from, to }`. Its date is at least 1 second.
+- Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles` for a machine, `quantity` for a stock (0 by default).
+- Errors have the same form as those of the content files. An unknown field is an error.
+- `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
+- To start again, clone the engine before you run it. Register your own periodic systems after loading.
 
 ## Save and load
 

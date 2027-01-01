@@ -1,0 +1,321 @@
+//! Scénarios : l'état de départ d'une simulation, décrit dans un fichier TOML.
+//!
+//! Le fichier cite les ressources et les recettes d'un catalogue déjà lu. Ses
+//! erreurs ont la même forme que celles des contenus : fichier, ligne et champ.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use sim_content::reader::{Reader, is_key, join};
+use sim_content::{Catalog, Diagnostic, Problem};
+use sim_engine::{Command, Engine, SimDuration, SimTime};
+use sim_industry::{MachineId, Recipe};
+use sim_resources::{InventoryId, Line, Refusal, ResourceId};
+use sim_units::{Energy, Power};
+use toml::de::DeTable;
+
+const KEY: &str = "a key such as \"workshop:plank\"";
+
+/// Clés du scénario et identifiants correspondants dans le moteur. Ils restent
+/// valables après une sauvegarde : l'application peut les garder dans son état.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Names {
+    /// Lieux de stockage.
+    pub inventories: BTreeMap<String, InventoryId>,
+    /// Machines.
+    pub machines: BTreeMap<String, MachineId>,
+}
+
+/// Scénario vérifié. Pour rejouer depuis le début, copier son moteur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scenario {
+    /// Clé du scénario.
+    pub key: String,
+    /// Simulation à la date 0, prête à avancer.
+    pub engine: Engine,
+    /// Noms des lieux et des machines.
+    pub names: Names,
+}
+
+impl Scenario {
+    /// Lit un scénario déjà chargé en mémoire, avec le nom de son fichier.
+    ///
+    /// # Errors
+    /// Renvoie toutes les erreurs trouvées, triées par ligne.
+    pub fn load(file: &str, text: &str, catalog: &Catalog) -> Result<Self, Vec<Diagnostic>> {
+        let mut problems = Vec::new();
+        let scenario = Builder {
+            reader: Reader::new(file, text, &mut problems),
+            catalog,
+            places: BTreeMap::new(),
+            machines: BTreeMap::new(),
+        }
+        .scenario();
+        match scenario {
+            Some(scenario) if problems.is_empty() => Ok(scenario),
+            _ => {
+                problems.sort();
+                Err(problems)
+            }
+        }
+    }
+}
+
+/// Table en cours de lecture, avec sa position et son chemin.
+#[derive(Clone, Copy)]
+struct Item<'t> {
+    table: &'t DeTable<'t>,
+    at: usize,
+    path: &'t str,
+}
+
+/// Les objets dont la description est fausse restent connus par leur clé, pour
+/// ne pas signaler aussi chaque endroit qui les cite.
+struct Builder<'a> {
+    reader: Reader<'a>,
+    catalog: &'a Catalog,
+    places: BTreeMap<String, (usize, Option<InventoryId>)>,
+    machines: BTreeMap<String, (usize, Option<MachineId>)>,
+}
+
+impl Builder<'_> {
+    fn scenario(mut self) -> Option<Scenario> {
+        let root = self.reader.root()?;
+        let top = Item {
+            table: &root,
+            at: 0,
+            path: "",
+        };
+        self.reader.only(
+            &root,
+            "",
+            &[
+                "schema_version",
+                "id",
+                "step_seconds",
+                "power_limit_w",
+                "energy_budget_j",
+                "inventories",
+                "machines",
+                "commands",
+            ],
+        );
+        let key = self.key(top, "id");
+        let step = self.optional(top, "step_seconds", SimDuration::from_secs);
+        let mut engine = Engine::new(step.or_else(|| SimDuration::from_secs(1))?);
+        engine.set_power_limit(self.optional(top, "power_limit_w", Power::from_watts));
+        engine.set_energy_budget(
+            self.optional(top, "energy_budget_j", |value| Some(Energy::from_joules(value))),
+        );
+        for (at, path, table) in self.reader.tables(&root, "", "inventories") {
+            let path = &path;
+            self.inventory(Item { table, at, path }, &mut engine);
+        }
+        for (at, path, table) in self.reader.tables(&root, "", "machines") {
+            let path = &path;
+            self.machine(Item { table, at, path }, &mut engine);
+        }
+        for (at, path, table) in self.reader.tables(&root, "", "commands") {
+            let path = &path;
+            self.command(Item { table, at, path }, &mut engine);
+        }
+        Some(Scenario {
+            key: key?,
+            engine,
+            names: Names {
+                inventories: known(self.places),
+                machines: known(self.machines),
+            },
+        })
+    }
+
+    fn inventory(&mut self, item: Item<'_>, engine: &mut Engine) {
+        self.reader.only(item.table, item.path, &["id", "stocks"]);
+        let id = engine.stores_mut().add_inventory().ok();
+        if let Some(key) = self.key(item, "id") {
+            self.declare(item, &key, |builder| &mut builder.places, id);
+        }
+        for (at, path, table) in self.reader.tables(item.table, item.path, "stocks") {
+            let path = &path;
+            let stock = Item { table, at, path };
+            self.reader
+                .only(table, path, &["resource", "capacity", "quantity"]);
+            let resource = self.resource(stock);
+            let capacity = self.reader.number(table, at, path, "capacity", Some);
+            let quantity = self.optional(stock, "quantity", Some).unwrap_or(0);
+            let (Some(id), Some(resource), Some(capacity)) = (id, resource, capacity) else {
+                continue;
+            };
+            let refused = match engine.stores_mut().open(id, resource, capacity, quantity) {
+                Ok(()) => continue,
+                Err(Refusal::AlreadyStored(..)) => {
+                    ("resource", "a resource not yet listed in this inventory")
+                }
+                Err(_) => ("quantity", "a quantity within the capacity"),
+            };
+            self.expected(stock, refused.0, refused.1);
+        }
+    }
+
+    fn machine(&mut self, item: Item<'_>, engine: &mut Engine) {
+        self.reader
+            .only(item.table, item.path, &["id", "recipe", "from", "to", "cycles"]);
+        let key = self.key(item, "id");
+        let recipe = self.recipe(item);
+        let from = self.find(item, "from", |builder| &builder.places);
+        let to = self.find(item, "to", |builder| &builder.places);
+        let cycles = self.optional(item, "cycles", Some);
+        let mut id = None;
+        if let (Some(recipe), Some(from), Some(to)) = (recipe, from, to) {
+            // Sans cette vérification, la machine resterait bloquée pour toujours.
+            for (name, place, amounts) in [("from", from, &recipe.inputs), ("to", to, &recipe.outputs)] {
+                let stored = |&(resource, _)| engine.stores().balance(place, resource).is_some();
+                if !amounts.iter().all(stored) {
+                    self.expected(item, name, "an inventory that lists every resource of the recipe");
+                }
+            }
+            let machine = engine.add_machine(recipe, from, to);
+            id = engine.set_cycles(machine, cycles).is_ok().then_some(machine);
+        }
+        if let Some(key) = key {
+            self.declare(item, &key, |builder| &mut builder.machines, id);
+        }
+    }
+
+    fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
+        const ACTIONS: [&str; 3] = ["start", "stop", "transfer"];
+        self.reader.only(
+            item.table,
+            item.path,
+            &["at_seconds", "start", "stop", "transfer"],
+        );
+        // La date 0 est close dès le départ : la première seconde est la première date possible.
+        let date = self
+            .reader
+            .number(item.table, item.at, item.path, "at_seconds", |seconds| {
+                SimTime(0).checked_add(SimDuration::from_secs(seconds)?)
+            });
+        let chosen: Vec<_> = ACTIONS
+            .into_iter()
+            .filter(|name| item.table.contains_key(*name))
+            .collect();
+        let command = match chosen[..] {
+            ["transfer"] => self.transfer(item),
+            [name] => self
+                .find(item, name, |builder| &builder.machines)
+                .map(|machine| Command::SetMachine(machine, name == "start")),
+            _ => {
+                let expected = Problem::Expected("exactly one of start, stop and transfer");
+                self.reader.report(item.at, item.path, expected);
+                None
+            }
+        };
+        if let (Some(date), Some(command)) = (date, command)
+            && engine.submit(date, command).is_err()
+        {
+            self.expected(item, "at_seconds", "a command that the engine accepts");
+        }
+    }
+
+    fn transfer(&mut self, item: Item<'_>) -> Option<Command> {
+        let path = &join(item.path, "transfer");
+        let value = item.table.get("transfer")?;
+        let at = value.span().start;
+        let Some(table) = value.get_ref().as_table() else {
+            self.reader.report(at, path, Problem::Expected("a table"));
+            return None;
+        };
+        let item = Item { table, at, path };
+        self.reader
+            .only(table, path, &["resource", "quantity", "from", "to"]);
+        let resource = self.resource(item);
+        let quantity = self
+            .reader
+            .number(table, at, path, "quantity", |value| (value > 0).then_some(value));
+        let from = self.find(item, "from", |builder| &builder.places);
+        let to = self.find(item, "to", |builder| &builder.places);
+        if from.is_some() && from == to {
+            self.expected(item, "to", "another inventory than the source");
+        }
+        Some(Command::Transfer(Line::new(from?, resource?, quantity?), to?))
+    }
+
+    /// Enregistre une clé, ou signale qu'elle existe déjà.
+    fn declare<T: Copy>(
+        &mut self,
+        item: Item<'_>,
+        key: &str,
+        names: impl Fn(&mut Self) -> &mut BTreeMap<String, (usize, Option<T>)>,
+        id: Option<T>,
+    ) {
+        let line = self.reader.line(item.at);
+        let first = names(self).get(key).map(|(line, _)| *line);
+        if let Some(line) = first {
+            let file = self.reader.file().to_owned();
+            self.report(item, "id", Problem::Duplicate { file, line });
+        } else {
+            names(self).insert(key.to_owned(), (line, id));
+        }
+    }
+
+    /// Cherche l'objet cité par un champ.
+    fn find<T: Copy>(
+        &mut self,
+        item: Item<'_>,
+        name: &str,
+        names: impl Fn(&Self) -> &BTreeMap<String, (usize, Option<T>)>,
+    ) -> Option<T> {
+        let key = self.key(item, name)?;
+        let found = names(self).get(&key).map(|(_, id)| *id);
+        if found.is_none() {
+            self.report(item, name, Problem::NotFound(key));
+        }
+        found.flatten()
+    }
+
+    fn resource(&mut self, item: Item<'_>) -> Option<ResourceId> {
+        let key = self.key(item, "resource")?;
+        let id = self.catalog.resource_id(&key);
+        if id.is_none() {
+            self.report(item, "resource", Problem::UnknownResource(key));
+        }
+        id
+    }
+
+    fn recipe(&mut self, item: Item<'_>) -> Option<Recipe> {
+        let key = self.key(item, "recipe")?;
+        let recipe = self.catalog.recipe(&key).cloned();
+        if recipe.is_none() {
+            self.report(item, "recipe", Problem::NotFound(key));
+        }
+        recipe
+    }
+
+    fn key(&mut self, item: Item<'_>, name: &str) -> Option<String> {
+        self.reader
+            .text(item.table, item.at, item.path, name, is_key, KEY)
+    }
+
+    fn optional<T>(&mut self, item: Item<'_>, name: &str, convert: impl Fn(u64) -> Option<T>) -> Option<T> {
+        item.table.get(name)?;
+        self.reader.number(item.table, item.at, item.path, name, convert)
+    }
+
+    fn expected(&mut self, item: Item<'_>, name: &str, what: &'static str) {
+        self.report(item, name, Problem::Expected(what));
+    }
+
+    /// Signale un champ, à sa position s'il est présent.
+    fn report(&mut self, item: Item<'_>, name: &str, problem: Problem) {
+        let at = item.table.get(name).map_or(item.at, |value| value.span().start);
+        self.reader.report(at, &join(item.path, name), problem);
+    }
+}
+
+fn known<T>(names: BTreeMap<String, (usize, Option<T>)>) -> BTreeMap<String, T> {
+    names
+        .into_iter()
+        .filter_map(|(key, (_, id))| Some((key, id?)))
+        .collect()
+}
