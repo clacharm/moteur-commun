@@ -208,6 +208,49 @@ let errors = read_ship("tug.toml", &text.replace("500", "0")).unwrap_err();
 assert_eq!(errors[0].to_string(), "tug.toml:3: thrust_n: expected a whole number within limits");
 ```
 
+For a list of tables such as `[[dock]]`, use `tables`. It gives the place and the path of each table, to pass to the other functions:
+
+```rust
+use simwright::content::{Diagnostic, reader::Reader};
+
+/// Mass and position of each dock.
+fn read_docks(file: &str, text: &str) -> Result<Vec<(u64, [i64; 3])>, Vec<Diagnostic>> {
+    let (mut problems, mut docks) = (Vec::new(), Vec::new());
+    let mut reader = Reader::new(file, text, &mut problems);
+    if let Some(root) = reader.root() {
+        reader.only(&root, "", &["schema_version", "dock"]);
+        reader.field(&root, 0, "", "dock"); // an error if there is no list at all
+        for (at, path, dock) in reader.tables(&root, "", "dock") {
+            reader.only(dock, &path, &["mass_kg", "position_km"]);
+            let mass = reader.number(dock, at, &path, "mass_kg", Some);
+            let position = reader.integers(dock, at, &path, "position_km", "three whole numbers");
+            docks.extend(mass.zip(position));
+        }
+    }
+    if problems.is_empty() { Ok(docks) } else { Err(problems) }
+}
+
+let text = "schema_version = 1\n[[dock]]\nmass_kg = 900\nposition_km = [1, -2, 3]";
+assert_eq!(read_docks("docks.toml", text).unwrap(), [(900, [1, -2, 3])]);
+let errors = read_docks("docks.toml", &text.replace("900", "-9").replace(", 3", "")).unwrap_err();
+assert_eq!(errors[0].to_string(), "docks.toml:3: dock[0].mass_kg: expected a whole number within limits");
+assert_eq!(errors[1].to_string(), "docks.toml:4: dock[0].position_km: expected three whole numbers");
+```
+
+| To | Use |
+|---|---|
+| Read the document and check `schema_version` | `root` |
+| Refuse unknown fields | `only` |
+| Read a required text, number or fixed-size list of signed numbers | `text`, `number`, `integers` |
+| Read a required field of another type | `field`, then `integer` or `signed` for a number |
+| Read an optional field | `table.get(name)`, then the function for its type if it is present |
+| Read an optional list of tables | `tables` |
+| Check a name or a `space:name` key | `is_name`, `is_key` |
+| Add an error of your own | `report`, with the path from `join` |
+| Know the file, or the line of a place | `file`, `line` |
+
+The tables are those of the `toml` crate. To name their types in your own functions, depend on the same major version as the engine.
+
 A recipe may use resources of another file. `power_w` is optional. `resources` and `recipes` list every definition in the order of the keys. A `ResourceId` may change when the content changes. In your own files, save the keys, never these identifiers.
 
 ## Run machines

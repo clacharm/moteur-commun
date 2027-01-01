@@ -72,7 +72,8 @@ impl<'a> Reader<'a> {
             .count()
     }
 
-    /// Tables d'une liste facultative, avec leur position et leur chemin.
+    /// Tables d'une liste facultative, avec leur position et leur chemin, par exemple
+    /// `dock[0]`. Pour une liste obligatoire, appeler d'abord [`Reader::field`].
     pub fn tables<'t, 'i>(
         &mut self,
         parent: &'t DeTable<'i>,
@@ -117,6 +118,28 @@ impl<'a> Reader<'a> {
             );
         }
         number
+    }
+
+    /// Liste obligatoire de `N` nombres entiers, négatifs compris, par exemple une position.
+    ///
+    /// `expected` décrit la liste dans l'erreur, comme pour [`Reader::text`].
+    pub fn integers<const N: usize>(
+        &mut self,
+        table: &DeTable<'_>,
+        at: usize,
+        path: &str,
+        name: &str,
+        expected: &'static str,
+    ) -> Option<[i64; N]> {
+        let value = self.field(table, at, path, name)?;
+        let numbers = value.get_ref().as_array().and_then(|items| {
+            let numbers: Option<Vec<_>> = items.iter().map(signed).collect();
+            numbers?.try_into().ok()
+        });
+        if numbers.is_none() {
+            self.report(value.span().start, &join(path, name), Problem::Expected(expected));
+        }
+        numbers
     }
 
     /// Champ obligatoire.
@@ -179,6 +202,14 @@ pub fn integer(value: &Spanned<DeValue<'_>>) -> Option<u64> {
         return None;
     };
     u64::from_str_radix(number.as_str(), number.radix()).ok()
+}
+
+/// Entier positif, nul ou négatif, quelle que soit sa base.
+pub fn signed(value: &Spanned<DeValue<'_>>) -> Option<i64> {
+    let DeValue::Integer(number) = value.get_ref() else {
+        return None;
+    };
+    i64::from_str_radix(number.as_str(), number.radix()).ok()
 }
 
 /// Minuscules ASCII, chiffres et tirets bas, en commençant par une lettre.

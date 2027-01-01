@@ -95,16 +95,36 @@ fn signatures(source: &str) -> String {
     output.trim().to_owned()
 }
 
+/// Code d'une bibliothèque : la racine, puis ses modules publics avec leur nom.
+fn sources(name: &str) -> Vec<(Option<String>, String)> {
+    let folder = root().join(format!("crates/{name}/src"));
+    let source = fs::read_to_string(folder.join("lib.rs")).unwrap();
+    let modules: Vec<_> = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod ")?.strip_suffix(';'))
+        .map(|module| {
+            let source = fs::read_to_string(folder.join(format!("{module}.rs"))).unwrap();
+            (Some(module.to_owned()), source)
+        })
+        .collect();
+    [(None, source)].into_iter().chain(modules).collect()
+}
+
 fn index() -> String {
     let mut text = "# Public API\n\nGenerated from the code. Do not edit: run `UPDATE_API=1 cargo test -p simwright --test documentation`.\n\nFor explanations and examples, read [USING.md](USING.md).\n".to_owned();
     for name in CRATES {
-        let source = fs::read_to_string(root().join(format!("crates/{name}/src/lib.rs"))).unwrap();
         let path = match name.trim_start_matches("sim_") {
             "core" => "`sim_core` (internal; its dates and durations are available in `simwright::engine`)"
                 .to_owned(),
             module => format!("`simwright::{module}`"),
         };
-        text += &format!("\n## {path}\n\n```rust\n{}\n```\n", signatures(&source));
+        for (module, source) in sources(name) {
+            let title = module.map_or_else(
+                || format!("## {path}"),
+                |module| format!("### `simwright::{}::{module}`", name.trim_start_matches("sim_")),
+            );
+            text += &format!("\n{title}\n\n```rust\n{}\n```\n", signatures(&source));
+        }
     }
     text
 }
@@ -155,16 +175,17 @@ fn guide_names_every_public_operation() {
         "sim_persistence",
         "sim_replay",
     ] {
-        let source = fs::read_to_string(root().join(format!("crates/{name}/src/lib.rs"))).unwrap();
-        for line in signatures(&source).lines() {
-            let Some(operation) = line.strip_prefix("pub fn ") else {
-                continue;
-            };
-            let operation = operation.split(['(', '<']).next().unwrap();
-            assert!(
-                words.contains(&operation),
-                "USING.md does not mention {name}: {operation}"
-            );
+        for (_, source) in sources(name) {
+            for line in signatures(&source).lines() {
+                let Some(operation) = line.strip_prefix("pub fn ") else {
+                    continue;
+                };
+                let operation = operation.split(['(', '<']).next().unwrap();
+                assert!(
+                    words.contains(&operation),
+                    "USING.md does not mention {name}: {operation}"
+                );
+            }
         }
     }
 }
