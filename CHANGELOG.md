@@ -15,6 +15,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 - `sim_industry`: recipes and machines driven by the clock, with shared power, an energy budget and a named cause for every stop.
 - `sim_engine`: one-off appointments that can be cancelled, dated transfers and machine commands.
 - `sim_content`: resources and recipes in TOML, with every error reported by file and line.
+- Measurements of time, memory and save size, from 100 to 100,000 systems or machines, with `scripts/measure.sh`.
 - `simwright` command-line program: check files, run a scenario, save it, resume it and show its state, in English and French.
 - `sim_scenario`: describe the start of a simulation in a TOML file, with every error reported by file and line. The reference workshop is in `examples/workshop`.
 - `sim_persistence`: save a simulation with the state of the application, resume it exactly, and refuse damaged, inconsistent or unknown files. Saves keep the keys of the resources, so the catalogue can grow.
