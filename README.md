@@ -4,7 +4,7 @@
 
 A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. Its first name, until January 2027, was *Moteur commun*.
 
-**Status: early prototype, phase 4 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources, recipes and scenarios come from files. A simulation can be saved and resumed exactly. The command-line program is specified but not written yet. The API will change.
+**Status: early prototype, phase 4 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources, recipes and scenarios come from files. A simulation can be saved and resumed exactly. A command-line program runs, saves and resumes scenarios. The API will change.
 
 ## What works today
 
@@ -20,7 +20,7 @@ The `simwright` library gives access to everything. Behind it, the workspace hol
 - [`sim_persistence`](crates/sim_persistence/src/lib.rs): saves a simulation to a TOML text and resumes it exactly. Damaged files are refused.
 - [`sim_localization`](crates/sim_localization/src/lib.rs): translated texts, one TOML file per language.
 
-The only direct external dependencies are `toml` and `serde`.
+The only direct external dependencies of the library are `toml` and `serde`. The command-line program, in [`sim_cli`](crates/sim_cli/src/main.rs), also uses `clap`.
 
 You can register periodic systems, enable or suspend them with dated commands, pause, step, resume, and run at any rational speed.
 
@@ -38,6 +38,15 @@ cd simwright
 cargo test --workspace --locked
 cargo doc --workspace --no-deps --open
 ```
+
+Run the [reference workshop](examples/workshop/scenario.toml), save it at 155 s, then resume it:
+
+```bash
+cargo run -p sim_cli -- run examples/workshop/scenario.toml --content examples/workshop/content.toml --until 155 --save /tmp/workshop.toml
+cargo run -p sim_cli -- resume /tmp/workshop.toml --content examples/workshop/content.toml --until 500 --events
+```
+
+`check` only verifies files, and `show` prints the state of a save. Texts are in English or French: add `--lang en` or `--lang fr`.
 
 A system called every 10 simulated seconds, run for 300 seconds:
 
@@ -110,7 +119,7 @@ The engine ships its own texts in English and French. An application adds its fi
 | 2 | Units, resources, first content catalogue | Done |
 | 3 | Recipes and machines | Done |
 | 4 | Saved games | Done |
-| 5 | Scenarios, command-line program, measurements | Scenarios done |
+| 5 | Scenarios, command-line program, measurements | Measurements left |
 | 6 | Logistics, economy, agents, energy and heat, as applications need them | Planned |
 
 ## Design documents

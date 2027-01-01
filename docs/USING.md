@@ -277,6 +277,8 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.
 
+To try a scenario without writing any code, use the `simwright` program from a clone of the engine: `cargo run -p sim_cli -- run start.toml --content content.toml --until 60`. It can also `check` files, and save and `resume` a run.
+
 ## Save and load
 
 `save` turns the whole engine into one TOML text, between two advances. `load` checks everything and gives back an engine that continues exactly as the first one would have. Your own state goes in the same file, as a text in the format you like.
