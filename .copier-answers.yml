@@ -1,0 +1,11 @@
+# Écrit par Copier. Ne pas modifier : `uvx copier update` s'en sert.
+_commit: v1.1.0
+_src_path: ../modeles-projets
+apmp: false
+description: Moteur de simulation déterministe et modulaire en Rust
+forge: github
+langage: rust
+licence: aucune
+niveau: 3
+nom: moteur-commun
+projet: Moteur commun
