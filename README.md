@@ -4,11 +4,11 @@
 
 A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. Its first name, until January 2027, was *Moteur commun*.
 
-**Status: early prototype, phase 3 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources and recipes come from files. Saved games and the command-line program are specified but not written yet. The API will change.
+**Status: early prototype, phase 4 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources and recipes come from files. A simulation can be saved and resumed exactly. The command-line program is specified but not written yet. The API will change.
 
 ## What works today
 
-The `simwright` library gives access to everything. Behind it, the workspace holds seven libraries:
+The `simwright` library gives access to everything. Behind it, the workspace holds eight libraries:
 
 - [`sim_core`](crates/sim_core/src/lib.rs): simulated dates, strictly positive durations and the ordered agenda.
 - [`sim_engine`](crates/sim_engine/src/lib.rs): drives time and exposes commands, queries and events.
@@ -16,9 +16,10 @@ The `simwright` library gives access to everything. Behind it, the workspace hol
 - [`sim_resources`](crates/sim_resources/src/lib.rs): stocks, reservations and transfers. Each operation succeeds completely or changes nothing.
 - [`sim_industry`](crates/sim_industry/src/lib.rs): recipes, machines and the reasons why they stop.
 - [`sim_content`](crates/sim_content/src/lib.rs): reads resources and recipes from TOML files and reports every error with its file and line.
+- [`sim_persistence`](crates/sim_persistence/src/lib.rs): saves a simulation to a TOML text and resumes it exactly. Damaged files are refused.
 - [`sim_localization`](crates/sim_localization/src/lib.rs): translated texts, one TOML file per language.
 
-The only direct external dependency is `toml`.
+The only direct external dependencies are `toml` and `serde`.
 
 You can register periodic systems, enable or suspend them with dated commands, pause, step, resume, and run at any rational speed.
 
@@ -96,7 +97,7 @@ The engine ships its own texts in English and French. An application adds its fi
 
 ## Design choices
 
-- **Ordered agenda.** A `BTreeMap` keeps events sorted, which will help saved games, and the payload needs neither `Ord` nor `Clone`. Insertion and removal cost O(log n).
+- **Ordered agenda.** A `BTreeMap` keeps events sorted, which gives saved games a stable order, and the payload needs neither `Ord` nor `Clone`. Insertion and removal cost O(log n).
 - **Events through a callback.** The engine passes each event to an `FnMut` and stores no history. Static dispatch avoids one allocation per event, and the exclusive borrow prevents the callback from changing the agenda being processed.
 - **Known cost.** A suspended system keeps its appointments, so it still costs one visit per period.
 
@@ -107,8 +108,8 @@ The engine ships its own texts in English and French. An application adds its fi
 | 1 | Clock, agenda, driver | Done |
 | 2 | Units, resources, first content catalogue | Done |
 | 3 | Recipes and machines | Done |
-| 4 | Saved games | Next |
-| 5 | Scenarios, command-line program, measurements | Planned |
+| 4 | Saved games | Done |
+| 5 | Scenarios, command-line program, measurements | Next |
 | 6 | Logistics, economy, agents, energy and heat, as applications need them | Planned |
 
 ## Design documents

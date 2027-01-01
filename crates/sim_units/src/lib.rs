@@ -17,21 +17,22 @@
 //! let total = Energy::from_joules(1).checked_add(Mass::from_grams(1).unwrap());
 //! ```
 
+use serde::{Deserialize, Serialize};
 use sim_core::SimDuration;
 
 const PICOJOULES: u128 = 1_000_000_000_000;
 
 /// Masse en milligrammes.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Mass(u64);
 
 /// Puissance en milliwatts.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Power(u64);
 
 /// Énergie en picojoules : un milliwatt pendant une nanoseconde.
 /// Aucune fraction de joule n'est perdue entre deux relevés.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Energy(u128);
 
 impl Mass {

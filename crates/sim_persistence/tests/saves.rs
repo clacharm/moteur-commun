@@ -1,0 +1,321 @@
+//! Une partie reprise se termine exactement comme une partie continue.
+#![allow(clippy::unwrap_used)]
+
+use sim_content::Catalog;
+use sim_engine::{Command, Engine, Event, SimDuration, SimTime, SystemId};
+use sim_industry::{MachineId, Status};
+use sim_localization::Translations;
+use sim_persistence::{Error, LOCALES, load, save, write_file};
+use sim_resources::{InventoryId, Line, ResourceId};
+use sim_units::{Energy, Power};
+
+const SECOND: u64 = 1_000_000_000;
+const CONTENT: &str = r#"
+schema_version = 1
+[[resources]]
+id = "shop:wood"
+unit = "piece"
+[[resources]]
+id = "shop:product"
+unit = "piece"
+[[recipes]]
+id = "shop:make"
+duration_seconds = 10
+power_w = 1000
+inputs = [{ resource = "shop:wood", quantity = 2 }]
+outputs = [{ resource = "shop:product", quantity = 1 }]
+"#;
+
+type Log = Vec<(SimTime, Event)>;
+
+fn catalog(extra: &str) -> Catalog {
+    Catalog::load([("shop.toml", CONTENT), ("extra.toml", extra)]).unwrap()
+}
+
+fn base() -> Catalog {
+    catalog("schema_version = 1")
+}
+
+struct Shop {
+    engine: Engine,
+    yard: InventoryId,
+    shelf: InventoryId,
+    machine: MachineId,
+}
+
+fn shop() -> Shop {
+    let catalog = base();
+    let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+    let stores = engine.stores_mut();
+    let (yard, shelf) = (stores.add_inventory().unwrap(), stores.add_inventory().unwrap());
+    let id = |key| catalog.resource_id(key).unwrap();
+    stores.open(yard, id("shop:wood"), u64::MAX, 100).unwrap();
+    stores.open(shelf, id("shop:product"), 50, 0).unwrap();
+    let recipe = catalog.recipe("shop:make").unwrap().clone();
+    let machine = engine.add_machine(recipe, yard, shelf);
+    Shop {
+        engine,
+        yard,
+        shelf,
+        machine,
+    }
+}
+
+/// Un monde qui utilise tout ce qui peut être en attente.
+fn busy() -> Shop {
+    let mut shop = shop();
+    let catalog = base();
+    let (wood, product) = (
+        catalog.resource_id("shop:wood").unwrap(),
+        catalog.resource_id("shop:product").unwrap(),
+    );
+    let engine = &mut shop.engine;
+    let stores = engine.stores_mut();
+    let truck = stores.add_inventory().unwrap();
+    stores.open(truck, wood, 100, 10).unwrap();
+    stores.open(truck, product, 5, 0).unwrap();
+    stores.reserve(&[Line::new(truck, wood, 3)], &[]).unwrap();
+    // La seconde machine manque de puissance jusqu'à l'arrêt de la première.
+    let recipe = catalog.recipe("shop:make").unwrap().clone();
+    let second = engine.add_machine(recipe, shop.yard, shop.shelf);
+    engine.set_cycles(second, Some(4)).unwrap();
+    engine.set_power_limit(Power::from_watts(1_500));
+    engine.set_energy_budget(Some(Energy::from_joules(450_000)));
+    engine
+        .register(SystemId(7), SimDuration::from_secs(60).unwrap())
+        .unwrap();
+    engine
+        .register(SystemId(8), SimDuration::from_nanos(u64::MAX).unwrap())
+        .unwrap();
+    for (second, command) in [
+        (170, Command::SetEnabled(SystemId(7), false)),
+        (200, Command::SetMachine(shop.machine, false)),
+        (210, Command::Transfer(Line::new(shop.shelf, product, 3), truck)),
+        (211, Command::Transfer(Line::new(shop.shelf, product, 3), truck)),
+    ] {
+        engine.submit(SimTime(second * SECOND), command).unwrap();
+    }
+    let moved = engine.schedule(SimTime(160 * SECOND)).unwrap();
+    engine.schedule(SimTime(165 * SECOND)).unwrap();
+    assert!(engine.cancel(moved));
+    shop
+}
+
+fn run(engine: &mut Engine, seconds: u64) -> Log {
+    let mut log = Vec::new();
+    engine
+        .run_until(SimTime(seconds * SECOND), |at, event| log.push((at, event)))
+        .unwrap();
+    log
+}
+
+fn reload(engine: &Engine) -> Engine {
+    load(&save(engine, &base(), "").unwrap(), &base()).unwrap().engine
+}
+
+#[test]
+fn a_cycle_saved_at_155_s_ends_once_at_160_s() {
+    let mut witness = shop();
+    run(&mut witness.engine, 155);
+    let mut resumed = reload(&witness.engine);
+    assert_eq!(resumed, witness.engine);
+    assert_eq!(resumed.energy_used(), Energy::from_joules(155_000));
+    assert_eq!(
+        resumed.machine(witness.machine),
+        Some(Status::Running {
+            since: SimTime(150 * SECOND),
+            until: SimTime(160 * SECOND)
+        })
+    );
+    let log = run(&mut resumed, 500);
+    let ends: Vec<_> = log
+        .iter()
+        .filter(|(_, event)| matches!(event, Event::Finished(_)))
+        .map(|(at, _)| at.0 / SECOND)
+        .collect();
+    assert_eq!(ends[..2], [160, 170]);
+    assert_eq!(ends.len(), 35);
+    assert_eq!(log, run(&mut witness.engine, 500));
+    assert_eq!(resumed, witness.engine);
+}
+
+#[test]
+fn a_busy_world_resumes_identically_at_every_date() {
+    let mut witness = busy();
+    for second in (0..=500).step_by(5) {
+        let mut resumed = reload(&witness.engine);
+        assert_eq!(resumed, witness.engine, "{second} s");
+        let log = run(&mut witness.engine, second + 5);
+        assert_eq!(run(&mut resumed, second + 5), log, "{second} s");
+        assert_eq!(resumed, witness.engine, "{second} s");
+    }
+}
+
+#[test]
+fn pause_speed_and_time_remainder_are_kept() {
+    let mut engine = shop().engine;
+    let speed = |value| std::num::NonZeroU32::new(value).unwrap();
+    engine.set_speed(speed(1), speed(3));
+    engine
+        .drive(std::time::Duration::from_nanos(5), |_, _| {})
+        .unwrap();
+    let mut resumed = reload(&engine);
+    resumed
+        .drive(std::time::Duration::from_nanos(1), |_, _| {})
+        .unwrap();
+    assert_eq!(resumed.now(), SimTime(2));
+    engine.pause();
+    assert!(reload(&engine).is_paused());
+}
+
+#[test]
+fn a_world_at_the_horizon_can_be_saved() {
+    let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+    engine
+        .register(SystemId(1), SimDuration::from_nanos(u64::MAX / 2).unwrap())
+        .unwrap();
+    engine.run_until(SimTime(u64::MAX), |_, _| {}).unwrap();
+    assert_eq!(reload(&engine), engine);
+}
+
+#[test]
+fn the_application_state_is_returned_unchanged() {
+    let note = "day = 3\n[end]\n\"quotes\" '''and''' \\ accents é";
+    let text = save(&shop().engine, &base(), note).unwrap();
+    assert_eq!(load(&text, &base()).unwrap().application, note);
+}
+
+#[test]
+fn resources_follow_their_key_when_the_catalogue_grows() {
+    let mut witness = busy();
+    run(&mut witness.engine, 155);
+    let text = save(&witness.engine, &base(), "").unwrap();
+    let larger = catalog("schema_version = 1\n[[resources]]\nid = \"shop:axle\"\nunit = \"piece\"");
+    let wood = larger.resource_id("shop:wood").unwrap();
+    assert_ne!(Some(wood), base().resource_id("shop:wood"));
+    let mut resumed = load(&text, &larger).unwrap().engine;
+    run(&mut resumed, 500);
+    run(&mut witness.engine, 500);
+    assert_eq!(
+        resumed.stores().balance(witness.yard, wood),
+        witness
+            .engine
+            .stores()
+            .balance(witness.yard, base().resource_id("shop:wood").unwrap())
+    );
+    // Revenir à l'ancien catalogue redonne exactement le témoin.
+    let text = save(&resumed, &larger, "").unwrap();
+    assert_eq!(load(&text, &base()).unwrap().engine, witness.engine);
+}
+
+#[test]
+fn a_missing_or_changed_resource_is_named() {
+    let text = save(&shop().engine, &base(), "").unwrap();
+    let load_with = |content: &str| load(&text, &Catalog::load([("shop.toml", content)]).unwrap());
+    let renamed = CONTENT.replace("shop:wood", "shop:timber");
+    assert_eq!(
+        load_with(&renamed),
+        Err(Error::UnknownResource("shop:wood".to_owned()))
+    );
+    let weighed = CONTENT.replacen("unit = \"piece\"", "unit = \"piece\"\nquantum_mg = 5", 1);
+    assert_eq!(
+        load_with(&weighed),
+        Err(Error::ChangedResource("shop:wood".to_owned()))
+    );
+    let mut engine = shop().engine;
+    let place = engine.stores_mut().add_inventory().unwrap();
+    engine.stores_mut().open(place, ResourceId(99), 1, 0).unwrap();
+    assert_eq!(
+        save(&engine, &base(), ""),
+        Err(Error::UnnamedResource(ResourceId(99)))
+    );
+}
+
+#[test]
+fn a_truncated_save_is_always_refused() {
+    let mut world = busy();
+    run(&mut world.engine, 155);
+    let text = save(&world.engine, &base(), "").unwrap();
+    for length in 0..text.trim_end().len() {
+        assert!(
+            matches!(load(&text[..length], &base()), Err(Error::Invalid(_))),
+            "{length}"
+        );
+    }
+}
+
+#[test]
+fn another_version_is_refused_before_its_content() {
+    let text = "schema_version = 2\nsomething = \"new\"";
+    assert_eq!(load(text, &base()), Err(Error::Version(2)));
+}
+
+/// Chaque modification casse une règle différente.
+#[test]
+fn an_inconsistent_save_is_refused() {
+    let mut world = busy();
+    run(&mut world.engine, 155);
+    let text = save(&world.engine, &base(), "").unwrap();
+    let changes = [
+        ("now = 155000000000", "now = 165000000000"),
+        ("now = 155000000000", "now = 145000000000"),
+        ("denominator = 1", "denominator = 0"),
+        ("remainder = 0", "remainder = 1"),
+        ("next_sequence = ", "next_sequence = 0 # "),
+        ("next_appointment = 2", "next_appointment = 1"),
+        ("appointments = [1]", "appointments = [5]"),
+        ("Update = 7\n", "Update = 9\n"),
+        ("Update = 7\n", "Update = 8\n"),
+        ("Update = 7\n", "Meet = 0\n"),
+        ("id = 8\n", "id = 7\n"),
+        ("next_reservation = ", "next_reservation = 0 # "),
+        ("total = 10\n", "total = 2\n"),
+        ("capacity = 50\n", "capacity = 1\n"),
+        ("key = \"shop:wood\"", "key = \"shop:product\""),
+        ("complete = true", "complete = false"),
+        ("paused = false", "paused = false\ncolour = 1"),
+    ];
+    for (old, new) in changes {
+        assert!(text.contains(old), "{old} is not in\n{text}");
+        let broken = text.replacen(old, new, 1);
+        assert!(
+            matches!(load(&broken, &base()), Err(Error::Invalid(_))),
+            "{old} -> {new}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_write_keeps_the_previous_file() {
+    let folder = std::env::temp_dir().join(format!("simwright-save-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("game.toml");
+    write_file(&path, "first").unwrap();
+    write_file(&path, "second").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    // Un dossier à la place du fichier provisoire empêche l'écriture.
+    std::fs::create_dir(folder.join("game.toml.tmp")).unwrap();
+    assert!(write_file(&path, "third").is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn every_error_has_a_text_in_every_language() {
+    let texts = Translations::new("en", LOCALES.iter().copied()).unwrap();
+    assert_eq!(texts.problems(), []);
+    for error in [
+        Error::Version(2),
+        Error::Invalid(String::new()),
+        Error::UnknownResource(String::new()),
+        Error::ChangedResource(String::new()),
+        Error::UnnamedResource(ResourceId(1)),
+        Error::Write(String::new()),
+    ] {
+        assert_ne!(texts.text("fr", error.key(), &[]), error.key());
+        assert!(error.to_string().starts_with(error.key()));
+    }
+    let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/locales")).unwrap();
+    assert_eq!(files.count(), LOCALES.len());
+}

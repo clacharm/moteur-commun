@@ -1,0 +1,11 @@
+# Garder les clés à gauche et les {noms} entre accolades. Traduire le texte à droite.
+schema_version = 1
+locale = "fr"
+
+[messages]
+"persistence.error.version" = "cette sauvegarde vient d'une autre version du programme"
+"persistence.error.invalid" = "cette sauvegarde est abîmée ou incomplète"
+"persistence.error.unknown_resource" = "cette sauvegarde utilise une ressource qui n'existe plus"
+"persistence.error.changed_resource" = "l'unité d'une ressource a changé depuis cette sauvegarde"
+"persistence.error.unnamed_resource" = "une ressource utilisée est absente du catalogue"
+"persistence.error.write" = "cet état ne peut pas être écrit"

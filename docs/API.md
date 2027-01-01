@@ -71,6 +71,8 @@ pub fn set_power_limit(&mut self, limit: Option<Power>)
 pub fn set_energy_budget(&mut self, budget: Option<Energy>)
 pub fn power_used(&self) -> Power
 pub fn energy_used(&self) -> Energy
+pub fn resources(&self) -> BTreeSet<ResourceId>
+pub fn renumber_resources(&mut self, table: &BTreeMap<ResourceId, ResourceId>) -> bool
 pub fn step(&mut self, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
 pub fn drive(
     &mut self,
@@ -131,6 +133,7 @@ pub enum Refusal {
 
 // impl Refusal
 pub fn key(&self) -> &'static str
+pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
 
 pub struct Stores {
     // private fields
@@ -149,6 +152,8 @@ pub fn balance(&self, inventory: InventoryId, resource: ResourceId) -> Option<Ba
 pub fn pending(&self) -> usize
 pub fn check(&self, inputs: &[Line], outputs: &[Line]) -> Result<(), Refusal>
 pub fn reserve(&mut self, inputs: &[Line], outputs: &[Line]) -> Result<ReservationId, Refusal>
+pub fn holds(&self, id: ReservationId, inputs: &[Line], outputs: &[Line]) -> bool
+pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
 pub fn complete(&mut self, id: ReservationId) -> Result<(), Refusal>
 pub fn release(&mut self, id: ReservationId) -> Result<(), Refusal>
 pub fn transfer(&mut self, from: Line, to: InventoryId) -> Result<(), Refusal>
@@ -213,6 +218,8 @@ pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> bool
 pub fn status(&self, id: MachineId) -> Option<Status>
 pub fn power_used(&self) -> Power
 pub fn energy_used(&self, now: SimTime) -> Energy
+pub fn agrees_with(&self, now: SimTime, stores: &Stores) -> bool
+pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
 pub fn next_finish(&self) -> Option<SimTime>
 pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<MachineId>
 pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
@@ -269,6 +276,37 @@ pub fn recipe(&self, key: &str) -> Option<&Recipe>
 pub fn recipes(&self) -> impl Iterator<Item = (&str, &Recipe)>
 pub fn resource(&self, id: ResourceId) -> Option<&Resource>
 pub fn resources(&self) -> impl Iterator<Item = &Resource>
+```
+
+## `simwright::persistence`
+
+```rust
+pub const SCHEMA_VERSION: u64
+
+pub const LOCALES: &[&str]
+
+pub enum Error {
+    Version(u64),
+    Invalid(String),
+    UnknownResource(String),
+    ChangedResource(String),
+    UnnamedResource(ResourceId),
+    Write(String),
+}
+
+// impl Error
+pub fn key(&self) -> &'static str
+
+pub struct Loaded {
+    pub engine: Engine,
+    pub application: String,
+}
+
+pub fn save(engine: &Engine, catalog: &Catalog, application: &str) -> Result<String, Error>
+
+pub fn load(text: &str, catalog: &Catalog) -> Result<Loaded, Error>
+
+pub fn write_file(path: &Path, text: &str) -> io::Result<()>
 ```
 
 ## `simwright::units`
@@ -380,6 +418,14 @@ pub enum Phase {
 
 pub struct Sequence(/* private */);
 
+pub struct Key {
+    pub at: SimTime,
+    pub phase: Phase,
+    pub priority: u32,
+    pub id: u64,
+    pub sequence: Sequence,
+}
+
 pub struct Scheduler<T> {
     // private fields
 }
@@ -393,6 +439,10 @@ pub fn schedule(
     id: u64,
     action: T,
 ) -> Option<Sequence>
+pub fn restore(next: u64, entries: impl IntoIterator<Item = (Key, T)>) -> Option<Self>
+pub fn entries(&self) -> impl Iterator<Item = (&Key, &T)>
+pub fn actions_mut(&mut self) -> impl Iterator<Item = &mut T>
+pub fn next_sequence(&self) -> u64
 pub fn next_date(&self) -> Option<SimTime>
 pub fn pop_due(&mut self, target: SimTime) -> Option<(SimTime, Sequence, T)>
 ```

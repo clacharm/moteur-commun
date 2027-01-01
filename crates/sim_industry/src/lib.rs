@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use sim_core::{SimDuration, SimTime};
 use sim_resources::{InventoryId, Line, Refusal, ReservationId, ResourceId, Stores};
 use sim_units::{Energy, Power};
@@ -29,7 +30,7 @@ pub struct Recipe {
 }
 
 /// Machine. Un identifiant n'est jamais réutilisé.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MachineId(u64);
 
 /// Ce que fait une machine.
@@ -53,7 +54,7 @@ pub enum Status {
 }
 
 /// Cause d'arrêt. Le premier manque est signalé : stock, place, puissance, énergie.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Blocked {
     /// Une entrée ou une place manque.
     Stores(Refusal),
@@ -96,7 +97,7 @@ pub enum Change {
     Blocked(MachineId, Blocked),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Machine {
     recipe: Recipe,
     inputs: Vec<Line>,
@@ -108,15 +109,126 @@ struct Machine {
     blocked: Option<Blocked>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Job {
     since: SimTime,
     until: SimTime,
     reservation: ReservationId,
 }
 
+/// Forme enregistrée. L'ordre des machines donne leurs identifiants. Puissance
+/// prise, énergie engagée et dates de fin sont recalculées à la lecture.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactoryImage {
+    power_limit: Option<Power>,
+    energy_budget: Option<Energy>,
+    energy_done: Energy,
+    machines: Vec<MachineImage>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MachineImage {
+    duration: SimDuration,
+    power: Power,
+    enabled: bool,
+    remaining: Option<u64>,
+    inputs: Vec<Line>,
+    outputs: Vec<Line>,
+    job: Option<JobImage>,
+    blocked: Option<Blocked>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobImage {
+    since: SimTime,
+    reservation: ReservationId,
+}
+
+impl From<Factory> for FactoryImage {
+    fn from(factory: Factory) -> Self {
+        Self {
+            power_limit: factory.power_limit,
+            energy_budget: factory.energy_budget,
+            energy_done: factory.energy_done,
+            machines: factory
+                .machines
+                .into_values()
+                .map(|machine| MachineImage {
+                    duration: machine.recipe.duration,
+                    power: machine.recipe.power,
+                    enabled: machine.enabled,
+                    remaining: machine.remaining,
+                    inputs: machine.inputs,
+                    outputs: machine.outputs,
+                    job: machine.job.map(|job| JobImage {
+                        since: job.since,
+                        reservation: job.reservation,
+                    }),
+                    blocked: machine.blocked,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl TryFrom<FactoryImage> for Factory {
+    type Error = &'static str;
+
+    fn try_from(image: FactoryImage) -> Result<Self, &'static str> {
+        const TOO_LARGE: &str = "a running cycle exceeds the limits of the simulation";
+        let mut factory = Self {
+            power_limit: image.power_limit,
+            energy_budget: image.energy_budget,
+            energy_done: image.energy_done,
+            energy_committed: image.energy_done,
+            ..Self::default()
+        };
+        for (id, saved) in (0..).map(MachineId).zip(image.machines) {
+            let amounts = |lines: &[Line]| lines.iter().map(|line| (line.resource, line.amount)).collect();
+            let recipe = Recipe {
+                inputs: amounts(&saved.inputs),
+                outputs: amounts(&saved.outputs),
+                duration: saved.duration,
+                power: saved.power,
+            };
+            let mut job = None;
+            if let Some(JobImage { since, reservation }) = saved.job {
+                let until = since.checked_add(recipe.duration).ok_or(TOO_LARGE)?;
+                factory.power_used = factory.power_used.checked_add(recipe.power).ok_or(TOO_LARGE)?;
+                factory.energy_committed = factory
+                    .energy_committed
+                    .checked_add(recipe.power.during(recipe.duration))
+                    .ok_or(TOO_LARGE)?;
+                factory.finishes.insert((until, id));
+                job = Some(Job {
+                    since,
+                    until,
+                    reservation,
+                });
+            }
+            factory.machines.insert(
+                id,
+                Machine {
+                    recipe,
+                    inputs: saved.inputs,
+                    outputs: saved.outputs,
+                    enabled: saved.enabled,
+                    remaining: saved.remaining,
+                    job,
+                    blocked: saved.blocked,
+                },
+            );
+        }
+        Ok(factory)
+    }
+}
+
 /// Toutes les machines, avec une alimentation commune.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "FactoryImage", into = "FactoryImage")]
 pub struct Factory {
     machines: BTreeMap<MachineId, Machine>,
     finishes: BTreeSet<(SimTime, MachineId)>,
@@ -218,6 +330,36 @@ impl Factory {
             .try_fold(self.energy_done, Energy::checked_add)
             // Toujours inférieur à l'énergie engagée, qui est vérifiée au départ.
             .unwrap_or(self.energy_committed)
+    }
+
+    /// Vérifie que chaque cycle en cours contient cette date et possède son propre
+    /// engagement. Utile après une lecture, quand les stocks viennent d'ailleurs.
+    pub fn agrees_with(&self, now: SimTime, stores: &Stores) -> bool {
+        let mut seen = BTreeSet::new();
+        self.machines.values().all(|machine| {
+            machine.job.is_none_or(|job| {
+                job.since <= now
+                    && now < job.until
+                    && seen.insert(job.reservation)
+                    && stores.holds(job.reservation, &machine.inputs, &machine.outputs)
+            })
+        })
+    }
+
+    /// Présente chaque ressource citée, pour la lire ou la renuméroter.
+    pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        for machine in self.machines.values_mut() {
+            for line in machine.inputs.iter_mut().chain(&mut machine.outputs) {
+                visit(&mut line.resource);
+            }
+            let recipe = &mut machine.recipe;
+            for (resource, _) in recipe.inputs.iter_mut().chain(&mut recipe.outputs) {
+                visit(resource);
+            }
+            if let Some(Blocked::Stores(refusal)) = &mut machine.blocked {
+                refusal.visit_resources(visit);
+            }
+        }
     }
 
     /// Date de la prochaine fin de cycle.
