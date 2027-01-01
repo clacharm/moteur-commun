@@ -1,80 +1,82 @@
 # Moteur commun
 
-Bibliothèque de simulation déterministe en Rust stable, utilisable sans interface graphique.
-Le moteur est destiné à [Deep Belt](../Deep_belt/README.md) et à [Objectif Noël](../Objectif_noel/README.md).
+[![CI](https://github.com/clacharm/moteur-commun/actions/workflows/ci.yml/badge.svg)](https://github.com/clacharm/moteur-commun/actions/workflows/ci.yml)
 
-[Spécifications et feuille de route](docs/specifications.md) · [Exigences de niveau 3](docs/exigences.md)
+A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. *Moteur commun* is French for "shared engine": it is built for two games, [Deep Belt](https://github.com/clacharm/deep-belt) and [Objectif Noël](https://github.com/clacharm/objectif-noel).
 
-[Contrats des deux jeux](docs/architecture-jeux.md) · [Contenus et éditeurs egui, web et Bevy](docs/contenus-editeurs.md) · [Exemple TOML](examples/content/README.md)
+**Status: early prototype, phase 1 of 6.** The engine has a clock, an agenda and periodic systems. Resources, industry, saved games and the command-line program are specified but not written yet. The API will change.
 
-## Phase 1 · Fondations
+## What works today
 
-Le workspace Cargo généré avec Copier v1.1.0 contient deux bibliothèques sans dépendance externe.
+The workspace holds two libraries with no external dependency:
 
-- [sim_core](crates/sim_core/src/lib.rs) définit les dates, les durées strictement positives et l’agenda.
-- [sim_engine](crates/sim_engine/src/lib.rs) pilote le temps et expose les commandes, les lectures et les événements.
+- [`sim_core`](crates/sim_core/src/lib.rs): simulated dates, strictly positive durations and the ordered agenda.
+- [`sim_engine`](crates/sim_engine/src/lib.rs): drives time and exposes commands, queries and events.
 
-Pour exécuter un exemple de 30 échéances espacées de dix secondes simulées :
+You can register periodic systems, enable or suspend them with dated commands, pause, step, resume, and run at any rational speed.
 
-```bash
-cargo test -p sim_engine --doc
-```
+## Try it
 
-Pour suivre les [tests d’intégration](crates/sim_engine/tests/timeline.rs) et ouvrir la documentation :
+You need Rust 1.89 or later.
 
 ```bash
-cargo test -p sim_engine --test timeline
+git clone https://github.com/clacharm/moteur-commun.git
+cd moteur-commun
+cargo test --workspace --locked
 cargo doc --workspace --no-deps --open
 ```
 
-## Lire le fonctionnement
+A system called every 10 simulated seconds, run for 300 seconds:
 
-La date 0 représente l’état initial. Un système enregistré à cette date avec une période
-de 10 s est appelé à 10 s, 20 s, 30 s, etc. Une commande de désactivation à 20 s
-supprime l’appel de 20 s. Une réactivation à 25 s rend le prochain appel possible à 30 s.
-La désactivation conserve les rendez-vous dans l’agenda, ce qui coûte une visite par
-période même pour un système suspendu. Le premier prototype industriel utilisera des
-fins de cycle ponctuelles pour les machines.
+```rust
+use sim_engine::{Engine, SimDuration, SimTime, SystemId};
 
-Le pilote reçoit des intervalles réels via drive. L’hôte doit lui fournir uniquement
-le temps écoulé depuis son dernier appel, en excluant toute pause passée entre deux
-appels. À vitesse 1/3, trois intervalles de 1 ns font avancer de 1 ns grâce au reste
-entier. Changer les termes du rapport remet ce reste à zéro. run_until avance directement
-à une date absolue, borne incluse. En pause, seul step avance, d’un pas de référence.
-Les commandes visent une date strictement postérieure à la date courante.
-
-### Choix Rust
-
-L’agenda possède chaque action. Lors du retrait, pop_first transfère sa propriété
-au moteur. La clé privée regroupe uniquement des entiers et des types ordonnés.
-Un BTreeMap remplace le tas binaire envisagé en phase 0. Son parcours est trié
-pour les futures sauvegardes et la charge utile n’a besoin d’implémenter ni Ord
-ni Clone. L’insertion et le retrait coûtent O(log n). Le tas stocké dans un tableau
-reste une option à mesurer si les allocations des nœuds deviennent coûteuses.
-
-Le moteur reçoit une fonction FnMut qui peut emprunter un compteur ou un journal
-et le modifier entre deux événements. L’emprunt exclusif du moteur pendant l’avance
-empêche le rappel de modifier le calendrier en cours de traitement. Le compilateur
-spécialise la fonction pour chaque type de rappel. Ce dispatch statique évite
-une allocation par événement mais peut augmenter la taille du binaire.
-
-Le prototype actuel émet des appels périodiques observables. Les modules métier,
-la sauvegarde et le programme en ligne de commande suivent aux phases 2 à 5.
-
-## Vérifier
-
-Installer le crochet local avec `pre-commit install`. Les outils de couverture et
-d’audit sont indiqués dans [scripts/ci.sh](scripts/ci.sh).
-
-```bash
-scripts/ci.sh controles
-scripts/ci.sh couverture
-scripts/ci.sh failles
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+engine.register(SystemId(7), SimDuration::from_secs(10).unwrap()).unwrap();
+let mut count = 0;
+engine.run_until(SimTime(300_000_000_000), |_, _| count += 1).unwrap();
+assert_eq!(count, 30);
 ```
 
-La commande `scripts/ci.sh` exécute les trois groupes. Le minimum déclaré est
-Rust 1.89. Les vérifications locales de phase 1 utilisent Rust stable 1.99.0 sur macOS ARM64.
+The [integration tests](crates/sim_engine/tests/timeline.rs) show the other features.
 
-## Licence
+## How time works
 
-Copyright (C) 2027 Cédric Lacharmoise. Code publié sous licence [GPL-3.0](LICENSE) (`GPL-3.0-or-later`).
+- Date 0 is the initial state. A system registered at date 0 with a 10 s period is called at 10 s, 20 s, 30 s and so on.
+- At equal dates, commands run before periodic systems. Suspending a system at 20 s cancels its call at 20 s; enabling it again at 25 s makes the next call happen at 30 s.
+- A command must target a date strictly after the current one.
+- `run_until` goes straight to an absolute date, included. While paused, only `step` moves time, by one reference step.
+- `drive` takes the real time elapsed since the host's last call, without any paused time. Fractions of a nanosecond are carried over: at speed 1/3, three 1 ns intervals advance the simulation by exactly 1 ns. Changing the speed ratio resets that remainder.
+
+## Design choices
+
+- **Ordered agenda.** A `BTreeMap` keeps events sorted, which will help saved games, and the payload needs neither `Ord` nor `Clone`. Insertion and removal cost O(log n).
+- **Events through a callback.** The engine passes each event to an `FnMut` and stores no history. Static dispatch avoids one allocation per event, and the exclusive borrow prevents the callback from changing the agenda being processed.
+- **Known cost.** A suspended system keeps its appointments, so it still costs one visit per period.
+
+## Roadmap
+
+| Phase | Content | Status |
+|---|---|---|
+| 1 | Clock, agenda, driver | Done |
+| 2 | Units, resources, first content catalogue | Next |
+| 3 | Recipes and machines | Planned |
+| 4 | Saved games | Planned |
+| 5 | Scenarios, command-line program, measurements | Planned |
+| 6 | Logistics, economy, agents, energy and heat, as the games need them | Planned |
+
+## Documentation
+
+The design documents are in French:
+
+- [Specifications and roadmap](docs/specifications.md)
+- [Contracts with the two games](docs/architecture-jeux.md)
+- [Content and editors](docs/contenus-editeurs.md)
+- [Example content in TOML](examples/content/README.md) (an illustration: the engine does not load it yet)
+- [Quality requirements](docs/exigences.md)
+
+See also the [changelog](CHANGELOG.md) and [how to contribute](CONTRIBUTING.md).
+
+## License
+
+Copyright (C) 2027 Cédric Lacharmoise. Released under [GPL-3.0-or-later](LICENSE).
