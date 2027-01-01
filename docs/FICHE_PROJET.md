@@ -1,7 +1,7 @@
 ---
 nom: Moteur commun
 resume: Bibliothèque Rust de simulation déterministe, sans écran, réutilisable par toute application.
-categorie: bibliothèque
+categorie: outil
 etat: en développement
 niveau: 3
 version: 0.1.0
