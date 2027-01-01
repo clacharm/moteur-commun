@@ -21,6 +21,7 @@ pub enum Command {
         cycles: Option<u64>,
     },
     Transfer(Line, InventoryId),
+    TransferAll(Vec<(Line, InventoryId)>),
 }
 
 pub enum Event {
@@ -189,6 +190,7 @@ pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
 pub fn complete(&mut self, id: ReservationId) -> Result<(), Refusal>
 pub fn release(&mut self, id: ReservationId) -> Result<(), Refusal>
 pub fn transfer(&mut self, from: Line, to: InventoryId) -> Result<(), Refusal>
+pub fn transfer_all(&mut self, moves: &[(Line, InventoryId)]) -> Result<(), Refusal>
 ```
 
 ## `simwright::industry`
@@ -264,6 +266,8 @@ pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
 ```rust
 pub mod reader;
 
+pub const LOCALES: &[&str]
+
 pub const SCHEMA_VERSION: u64
 
 pub enum Measure {
@@ -302,6 +306,12 @@ pub enum Problem {
     },
 }
 
+// impl Problem
+pub fn key(&self) -> &'static str
+
+// impl Diagnostic
+pub fn translate(&self, text: impl Fn(&str, &[(&str, &dyn fmt::Display)]) -> String) -> String
+
 pub struct Catalog {
     // private fields
 }
@@ -318,6 +328,8 @@ pub fn resources(&self) -> impl Iterator<Item = &Resource>
 ## `simwright::scenario`
 
 ```rust
+pub const LOCALES: &[&str]
+
 pub struct Names {
     pub inventories: BTreeMap<String, InventoryId>,
     pub machines: BTreeMap<String, MachineId>,

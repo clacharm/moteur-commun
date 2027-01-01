@@ -1,11 +1,14 @@
 //! Un scénario écrit dans un fichier donne le même monde qu'un scénario écrit en Rust.
 #![allow(clippy::unwrap_used)]
 
-use sim_content::Catalog;
+use std::fmt::Display;
+
+use sim_content::{Catalog, Diagnostic, Problem};
 use sim_engine::{Engine, Event, SimDuration, SimTime};
 use sim_industry::{Blocked, Status};
+use sim_localization::Translations;
 use sim_resources::Refusal;
-use sim_scenario::Scenario;
+use sim_scenario::{LOCALES, Scenario};
 use sim_units::{Energy, Power};
 
 const SECOND: u64 = 1_000_000_000;
@@ -20,8 +23,26 @@ fn load(text: &str) -> Scenario {
     Scenario::load("s.toml", text, &catalog(CONTENT)).unwrap()
 }
 
+/// Le texte anglais est celui de `Display`, et chaque phrase attendue est traduite.
+fn check_translations(found: &[Diagnostic]) {
+    let texts = Translations::new("en", sim_content::LOCALES.iter().chain(LOCALES).copied()).unwrap();
+    assert_eq!(texts.problems(), []);
+    for diagnostic in found {
+        let say = |language: &'static str| {
+            let texts = &texts;
+            move |key: &str, arguments: &[(&str, &dyn Display)]| texts.text(language, key, arguments)
+        };
+        assert_eq!(diagnostic.translate(say("en")), diagnostic.to_string());
+        assert_ne!(diagnostic.translate(say("fr")), diagnostic.to_string());
+        if let Problem::Expected(what) = diagnostic.problem {
+            assert_ne!(texts.text("fr", what, &[]), what);
+        }
+    }
+}
+
 fn errors(text: &str) -> Vec<String> {
     let found = Scenario::load("s.toml", text, &catalog(CONTENT)).unwrap_err();
+    check_translations(&found);
     found.iter().map(ToString::to_string).collect()
 }
 
@@ -171,6 +192,47 @@ cycles = { machine = "workshop:lathe" }
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].contains("commands[0].priority.value: expected a whole number within limits"));
     assert!(found[1].contains("commands[2].cycles: expected a table"));
+}
+
+#[test]
+fn several_transfers_can_be_done_together() {
+    let extra = r#"
+[[commands]]
+at_seconds = 15
+transfer = [
+    { resource = "workshop:wood", quantity = 3, from = "workshop:yard", to = "workshop:depot" },
+    { resource = "workshop:wood", quantity = 1, from = "workshop:depot", to = "workshop:yard" },
+]
+[[inventories]]
+id = "workshop:depot"
+stocks = [{ resource = "workshop:wood", capacity = 3 }]
+"#;
+    let text = REFERENCE.to_owned() + extra;
+    let mut scenario = load(&text);
+    let (depot, wood) = (
+        scenario.names.inventories["workshop:depot"],
+        catalog(CONTENT).resource_id("workshop:wood").unwrap(),
+    );
+    let log = run(&mut scenario.engine, 15);
+    assert!(
+        log.iter()
+            .any(|(at, event)| *at == 15 && matches!(event, Event::Transferred(_)))
+    );
+    assert_eq!(scenario.engine.stores().balance(depot, wood).unwrap().total, 2);
+
+    let found = errors(&text.replace("quantity = 1, from", "quantity = 0, from"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("commands[0].transfer[1].quantity: expected"),
+        "{found:?}"
+    );
+    let empty = REFERENCE.to_owned() + "[[commands]]\nat_seconds = 1\ntransfer = []\n";
+    let found = errors(&empty);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].ends_with("commands[0].transfer: expected at least one transfer"),
+        "{found:?}"
+    );
 }
 
 #[test]

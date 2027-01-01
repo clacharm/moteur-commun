@@ -29,7 +29,7 @@ pub struct SystemId(pub u64);
 pub struct AppointmentId(u64);
 
 /// Demande appliquée avant les calculs périodiques de la même date.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Active ou suspend les appels sans décaler leur calendrier.
     SetEnabled(SystemId, bool),
@@ -50,6 +50,9 @@ pub enum Command {
     },
     /// Déplace une quantité libre vers un autre lieu.
     Transfer(Line, InventoryId),
+    /// Fait plusieurs transferts dans l'ordre donné, tous ou aucun. Voir
+    /// [`Stores::transfer_all`]. Un seul événement répond pour l'ensemble.
+    TransferAll(Vec<(Line, InventoryId)>),
 }
 
 /// Fait émis à une date simulée.
@@ -142,7 +145,7 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Action {
     Apply(Command),
     Update(SystemId),
@@ -151,7 +154,7 @@ enum Action {
 
 impl Action {
     /// Étape et identifiant qui fixent sa place à une date.
-    fn rank(self) -> (Phase, u64) {
+    fn rank(&self) -> (Phase, u64) {
         match self {
             Self::Apply(_) => (Phase::Command, 0),
             Self::Update(id) => (Phase::System, id.0),
@@ -226,7 +229,7 @@ impl From<Engine> for EngineImage {
                 .map(|(key, action)| EntryImage {
                     at: key.at,
                     sequence: key.sequence,
-                    action: *action,
+                    action: action.clone(),
                 })
                 .collect(),
             stores: engine.stores,
@@ -551,8 +554,14 @@ impl Engine {
         self.stores.visit_resources(visit);
         self.factory.visit_resources(visit);
         for action in self.agenda.actions_mut() {
-            if let Action::Apply(Command::Transfer(line, _)) = action {
-                visit(&mut line.resource);
+            match action {
+                Action::Apply(Command::Transfer(line, _)) => visit(&mut line.resource),
+                Action::Apply(Command::TransferAll(moves)) => {
+                    for (line, _) in moves {
+                        visit(&mut line.resource);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -578,7 +587,7 @@ impl Engine {
                     | Command::SetKeepInputs(id, _)
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
-                Action::Apply(Command::Transfer(..)) => true,
+                Action::Apply(Command::Transfer(..) | Command::TransferAll(_)) => true,
                 Action::Update(id) => {
                     updates.insert(id)
                         && self.systems.get(&id).is_some_and(|system| {
@@ -692,6 +701,21 @@ impl Engine {
         }
     }
 
+    fn transfer(
+        &mut self,
+        moves: &[(Line, InventoryId)],
+        sequence: Sequence,
+        emit: &mut impl FnMut(SimTime, Event),
+    ) {
+        match self.stores.transfer_all(moves) {
+            Ok(()) => {
+                self.changed = true;
+                emit(self.now, Event::Transferred(sequence));
+            }
+            Err(refusal) => emit(self.now, Event::Refused(sequence, refusal)),
+        }
+    }
+
     fn apply(&mut self, command: Command, sequence: Sequence, emit: &mut impl FnMut(SimTime, Event)) {
         match command {
             Command::SetEnabled(id, enabled) => {
@@ -726,13 +750,8 @@ impl Engine {
                     emit(self.now, Event::CyclesChanged(machine, cycles));
                 }
             }
-            Command::Transfer(line, to) => match self.stores.transfer(line, to) {
-                Ok(()) => {
-                    self.changed = true;
-                    emit(self.now, Event::Transferred(sequence));
-                }
-                Err(refusal) => emit(self.now, Event::Refused(sequence, refusal)),
-            },
+            Command::Transfer(line, to) => self.transfer(&[(line, to)], sequence, emit),
+            Command::TransferAll(moves) => self.transfer(&moves, sequence, emit),
         }
     }
 

@@ -1,0 +1,20 @@
+# Garder les clés à gauche et les {noms} entre accolades. Traduire le texte à droite.
+# Une clé peut être une phrase anglaise : sa traduction suit « attendu : ».
+schema_version = 1
+locale = "fr"
+
+[messages]
+"content.problem.syntax" = "TOML invalide : {detail}"
+"content.problem.missing" = "champ absent"
+"content.problem.unknown" = "champ inconnu"
+"content.problem.expected" = "attendu : {detail}"
+"content.problem.unknown_resource" = "aucune ressource ne s’appelle « {detail} »"
+"content.problem.not_found" = "rien de ce genre ne s’appelle « {detail} »"
+"content.problem.duplicate" = "déjà défini dans {detail}"
+'a key such as "workshop:plank"' = 'un identifiant comme "workshop:plank"'
+'a name such as "piece"' = 'un nom comme "piece"'
+"a table" = "une table"
+"a list of tables" = "une liste de tables"
+"a whole number within limits" = "un nombre entier dans les limites"
+"a whole number, 1 or more" = "un nombre entier, au moins 1"
+"the supported version, 1" = "la version prise en charge, 1"

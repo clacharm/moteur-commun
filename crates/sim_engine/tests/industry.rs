@@ -615,3 +615,37 @@ fn two_machines_that_keep_parts_never_block_each_other() {
     shop.run(40);
     assert_eq!(starts(&shop), [(5, 0), (25, 1)]);
 }
+
+/// Un échange daté : les produits partent et le bois arrive à la même date, ou rien.
+#[test]
+fn a_dated_exchange_is_done_in_one_step() {
+    let mut shop = Shop::new(10, 50, 1);
+    let (yard, shelf) = (shop.yard, shop.shelf);
+    let stores = shop.engine.stores_mut();
+    stores.open(yard, PRODUCT, 10, 0).unwrap();
+    stores.open(shelf, WOOD, 10, 0).unwrap();
+    let exchange = |products| {
+        Command::TransferAll(vec![
+            (Line::new(yard, WOOD, 1), shelf),
+            (Line::new(shelf, PRODUCT, products), yard),
+        ])
+    };
+    let refused = shop.engine.submit(SimTime(15 * SECOND), exchange(2)).unwrap();
+    let done = shop.engine.submit(SimTime(25 * SECOND), exchange(2)).unwrap();
+    shop.run(15);
+    assert!(shop.log.contains(&(
+        15,
+        Event::Refused(
+            refused,
+            Refusal::NotEnoughStock {
+                needed: Line::new(shelf, PRODUCT, 2),
+                free: 1
+            }
+        )
+    )));
+    assert_eq!(shop.engine.stores().balance(shelf, WOOD).unwrap().total, 0);
+    shop.run(25);
+    assert!(shop.log.contains(&(25, Event::Transferred(done))));
+    assert_eq!(shop.engine.stores().balance(shelf, WOOD).unwrap().total, 1);
+    assert_eq!(shop.products(), 0);
+}

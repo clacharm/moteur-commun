@@ -211,6 +211,7 @@ version = "0.1.0"
 dependencies = [
  "sim_core",
  "sim_industry",
+ "sim_localization",
  "sim_resources",
  "sim_units",
  "toml",
@@ -282,6 +283,7 @@ dependencies = [
  "sim_content",
  "sim_engine",
  "sim_industry",
+ "sim_localization",
  "sim_resources",
  "sim_units",
  "toml",
