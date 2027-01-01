@@ -3,4 +3,5 @@ schema_version = 1
 locale = "en"
 
 [messages]
-"replay.divergence" = "the replay no longer matches the original"
+"replay.divergence.answer" = "a request no longer gets the same answer"
+"replay.divergence.events" = "the events are no longer the same"

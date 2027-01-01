@@ -308,7 +308,9 @@ Le format 5 ajoute la commande de plusieurs transferts.
 **Décision du 1er janvier 2027, journal.** Un enregistreur enveloppe le moteur et n’expose que les demandes
 qu’il sait noter : un changement direct des stocks ne peut pas échapper au journal. Les demandes refusées y
 figurent avec leur motif. Les événements n’y sont pas : le rejeu les redonne. La vitesse et la pause viennent
-du temps réel et ne sont pas notées. Reste à faire : trouver la première date où deux parties diffèrent.
+du temps réel et ne sont pas notées. Une empreinte tous les
+256 événements situe un écart, même après un changement du moteur. Elle ignore les identifiants de
+ressources, qui changent avec le catalogue, et ne couvre pas les stocks : comparer aussi l’état final.
 
 **Décision du 1er janvier 2027, transferts groupés.** Ils se font dans l’ordre donné, tous ou aucun, avec un
 seul événement. Chacun profite de la place libérée par les précédents, contrairement à un travail réservé :

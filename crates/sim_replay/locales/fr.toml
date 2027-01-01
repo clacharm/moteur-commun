@@ -3,4 +3,5 @@ schema_version = 1
 locale = "fr"
 
 [messages]
-"replay.divergence" = "la partie rejouée ne suit plus l'originale"
+"replay.divergence.answer" = "une demande ne reçoit plus la même réponse"
+"replay.divergence.events" = "les événements ne sont plus les mêmes"
