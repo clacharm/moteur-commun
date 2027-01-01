@@ -8,7 +8,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 - `sim_core`: simulated dates and durations in nanoseconds, and an agenda ordered by date, phase, priority, identifier and sequence.
 - `sim_engine`: periodic systems, dated commands to enable or suspend them, pause, single step, resume, rational speed and direct run to a date.
-- `moteur_commun`: one library that gives access to all the others.
+- `simwright`: one library that gives access to all the others.
 - User guide for people and coding agents, and an API index generated from the code. Tests keep both up to date.
 - `sim_units`: exact mass, power and energy.
 - `sim_resources`: stocks with capacity, atomic reservations and transfers, and translated refusals.
@@ -25,4 +25,5 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - README and changelog are now in English. The design documents stay in French.
+- The project is now called Simwright. Its first name was Moteur commun.
 - The engine no longer refers to the games that use it, except in a list in the README.

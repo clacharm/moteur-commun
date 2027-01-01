@@ -1,6 +1,6 @@
 //! L'index de l'API et le guide restent fidèles au code.
 //!
-//! Pour régénérer l'index : `UPDATE_API=1 cargo test -p moteur_commun --test documentation`.
+//! Pour régénérer l'index : `UPDATE_API=1 cargo test -p simwright --test documentation`.
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
@@ -92,15 +92,13 @@ fn signatures(source: &str) -> String {
 }
 
 fn index() -> String {
-    let mut text = "# Public API\n\nGenerated from the code. Do not edit: run `UPDATE_API=1 cargo test -p moteur_commun --test documentation`.\n\nFor explanations and examples, read [USING.md](USING.md).\n".to_owned();
+    let mut text = "# Public API\n\nGenerated from the code. Do not edit: run `UPDATE_API=1 cargo test -p simwright --test documentation`.\n\nFor explanations and examples, read [USING.md](USING.md).\n".to_owned();
     for name in CRATES {
         let source = fs::read_to_string(root().join(format!("crates/{name}/src/lib.rs"))).unwrap();
         let path = match name.trim_start_matches("sim_") {
-            "core" => {
-                "`sim_core` (internal; its dates and durations are available in `moteur_commun::engine`)"
-                    .to_owned()
-            }
-            module => format!("`moteur_commun::{module}`"),
+            "core" => "`sim_core` (internal; its dates and durations are available in `simwright::engine`)"
+                .to_owned(),
+            module => format!("`simwright::{module}`"),
         };
         text += &format!("\n## {path}\n\n```rust\n{}\n```\n", signatures(&source));
     }
@@ -119,7 +117,7 @@ fn api_index_matches_the_code() {
         .replace("\r\n", "\n");
     assert!(
         found == expected,
-        "docs/API.md is out of date: run UPDATE_API=1 cargo test -p moteur_commun --test documentation"
+        "docs/API.md is out of date: run UPDATE_API=1 cargo test -p simwright --test documentation"
     );
 }
 
@@ -130,7 +128,7 @@ fn every_library_is_indexed() {
         .map(|entry| entry.unwrap())
         .filter(|entry| entry.path().join("Cargo.toml").exists())
         .map(|entry| entry.file_name().into_string().unwrap())
-        .filter(|name| name != "moteur_commun")
+        .filter(|name| name != "simwright")
         .collect();
     folders.sort();
     let mut known = CRATES.map(str::to_owned);

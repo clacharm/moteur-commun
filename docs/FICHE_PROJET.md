@@ -1,5 +1,5 @@
 ---
-nom: Moteur commun
+nom: Simwright
 resume: Bibliothèque Rust de simulation déterministe, sans écran, réutilisable par toute application.
 categorie: outil
 etat: en développement
@@ -9,7 +9,7 @@ prochaine_etape: phase 3, recettes et machines reliées à l'horloge.
 verifie_le: 2027-01-01
 ---
 
-# Moteur commun : fiche d'état
+# Simwright : fiche d'état
 
 ## À quoi il sert
 
@@ -23,7 +23,7 @@ Faire évoluer un monde simulé de façon reproductible, sans interface graphiqu
 
 ## Technique
 
-Rust 1.89 au minimum, édition 2024. Point d'entrée : `moteur_commun`. Derrière lui, six bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_units`, `sim_resources`, `sim_content`, `sim_localization`. Seule dépendance directe : `toml`.
+Rust 1.89 au minimum, édition 2024. Point d'entrée : `simwright`. Derrière lui, six bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_units`, `sim_resources`, `sim_content`, `sim_localization`. Seule dépendance directe : `toml`.
 
 ## Lancer et tester
 
@@ -31,7 +31,7 @@ Rust 1.89 au minimum, édition 2024. Point d'entrée : `moteur_commun`. Derrièr
 
 ## Dépôts et mise en service
 
-Dépôt public : [clacharm/moteur-commun](https://github.com/clacharm/moteur-commun). Aucune version publiée.
+Dépôt public : [clacharm/simwright](https://github.com/clacharm/simwright). Aucune version publiée.
 
 ## Documents
 
@@ -51,4 +51,4 @@ Dépôt public : [clacharm/moteur-commun](https://github.com/clacharm/moteur-com
 
 ## Historique de la fiche
 
-- 2027-01-01 : création.
+- 2027-01-01 : création ; le projet, d'abord appelé Moteur commun, devient Simwright.

@@ -1,6 +1,6 @@
-# Contributing to Moteur commun
+# Contributing to Simwright
 
-Thank you for your interest! Report a bug or suggest an idea in the [issues](https://github.com/clacharm/moteur-commun/issues), in English or in French. The project is young and its design still moves, so please open an issue before starting a large change.
+Thank you for your interest! Report a bug or suggest an idea in the [issues](https://github.com/clacharm/simwright/issues), in English or in French. The project is young and its design still moves, so please open an issue before starting a large change.
 
 Contributions are published under [GPL-3.0-or-later](LICENSE).
 
@@ -50,7 +50,7 @@ The CI runs the same checks and scans the whole history for secrets.
 After a change to the public API, update the [index](docs/API.md):
 
 ```bash
-UPDATE_API=1 cargo test -p moteur_commun --test documentation
+UPDATE_API=1 cargo test -p simwright --test documentation
 ```
 
 ## Translate
