@@ -1,4 +1,4 @@
-# Maquette de contenu · Mon premier Noël
+# Maquette de contenu · Mon premier atelier
 
 Ces fichiers illustrent le [contrat des éditeurs](../../docs/contenus-editeurs.md).
 Le format v1 est proposé. La façade actuelle fournit l’horloge et l’agenda.
@@ -9,8 +9,8 @@ La lecture métier et l’exécution du scénario sont prévues aux phases suiva
 | [Catalogue](catalog.toml) | Ressources discrètes, unité de comptage par définition et type d’agent minimal. |
 | [Machine](machines/wood_cutter.toml) | Références de recettes, puissance, chaleur, maintenance, capacité et références visuelles. |
 | [Recette](recipes/cut_wood.toml) | Durée strictement positive et quantités entières positives. |
-| [Scénario](scenarios/first_christmas.toml) | Date UTC, budget en unités monétaires mineures, entrepôt initial distinct du tampon, instance positionnée en mètres, effectif et objectif. |
-| [Textes](locales/fr.toml) | Clés de traduction résolues par le client. |
+| [Scénario](scenarios/first_workshop.toml) | Date UTC, budget en unités monétaires mineures, entrepôt initial distinct du tampon, instance positionnée en mètres, effectif et objectif. |
+| Textes en [français](locales/fr.toml) et en [anglais](locales/en.toml) | Clés de traduction résolues par le client. |
 
 Avec une alimentation suffisante, un cycle à vitesse nominale devrait transformer
 une grume en quatre planches et une portion de sciure en 10 s. Il absorberait
@@ -19,7 +19,7 @@ compte toutes les unités et reste sans collecte, elle se remplit en dix cycles.
 Vérifier qu’un onzième cycle ne réserve aucune grume. Les masses des produits
 restent à préciser pour tester la conservation de masse.
 
-Le scénario illustre la saisie d’un objectif. Le train est référencé mais il manque
+Le scénario illustre la saisie d’un objectif. La caisse est référencée mais il manque
 la gamme d’assemblage, l’alimentation et les transferts pour démontrer sa faisabilité.
 Les chemins graphiques illustrent les champs de l’éditeur. Les médias restent à fournir.
 Le scénario de référence du moteur conserve sa recette à deux entrées pour un produit.

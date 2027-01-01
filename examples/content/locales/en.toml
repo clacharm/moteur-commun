@@ -1,0 +1,7 @@
+schema_version = 1
+locale = "en"
+
+[messages]
+"machine.wood_cutter.name" = "Wood cutter"
+"machine.wood_cutter.description" = "Cuts a log into planks and collects the sawdust."
+"scenario.first_workshop.name" = "My first workshop"

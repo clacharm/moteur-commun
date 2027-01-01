@@ -2,7 +2,7 @@
 
 Phase 0 · Architecture validée · 1er janvier 2027
 
-Les [directives communes aux jeux](architecture-jeux.md) complètent cette base.
+Les [directives pour les applications](architecture-clients.md) complètent cette base.
 Le moteur prend en charge les contenus et scénarios. Le [plan des sept modules
 et des trois interfaces](contenus-editeurs.md) détaille les dépendances cibles.
 Les éditeurs constituent un projet client indépendant. Bevy reste hors du moteur.
@@ -13,16 +13,12 @@ Le moteur est une bibliothèque Rust stable qui fait évoluer un monde sans écr
 sans joueur et sans accès obligatoire à une horloge système. Une application choisit
 les modules, charge ses définitions et soumet des commandes.
 
-Deux jeux utiliseront le moteur commun :
+Le moteur est indépendant des applications qui l’utilisent. Un premier cas industriel
+couvre les stocks, les recettes, les machines et les délais de production. Les mêmes
+mécanismes doivent convenir à d’autres domaines, avec leurs contraintes propres.
 
-- [Objectif Noël](../../Objectif_noel/README.md) servira de premier cas industriel
-  pour les stocks, les recettes, les machines et les délais de production.
-- [Deep Belt](../../Deep_belt/README.md) réutilisera ces mécanismes pour l’extraction
-  et le raffinage du minerai, avec des contraintes thermiques et économiques.
-
-Chaque jeu possède ses contenus, ses règles particulières et sa présentation.
-Le bois et la recette de référence appartiennent à un scénario. La simulation
-sous-marine reste une piste de réutilisation à plus long terme.
+Chaque application possède ses contenus, ses règles particulières et sa présentation.
+Le bois et la recette de référence appartiennent à un scénario d’essai.
 
 
 Le dossier Moteur_commun est vide au début de l’étude, sans dépôt Git initialisé.
@@ -32,7 +28,7 @@ dans le cache uv. La commande directe est absente du PATH et uvx rencontre une
 restriction d’écriture dans son cache par défaut.
 
 Le [guide commun](../../commun/README.md) désigne le [modèle Copier](../../modeles-projets/copier.yml).
-En phase 1, utiliser sa version publiée v1.1.0, comme les deux jeux voisins.
+En phase 1, utiliser sa version publiée v1.1.0, comme les projets voisins.
 Proposition de réponses à consigner via Copier dans le dossier courant :
 
 | Champ | Valeur proposée |
@@ -332,7 +328,7 @@ vaut 1 000 × t joules. Vérifier ces relations en avançant directement et par 
 | 3 | sim_industry et assemblage | Vérifier les bilans à 300 et 500 s, la concurrence et les trois causes d’arrêt. |
 | 4 | sim_persistence | Reprise à 155 s, fichiers invalides, version inconnue, comparaison du journal et du monde. |
 | 5 | sim_scenario, sim_cli, catalogue externe, scénario et mesures | Exécution en processus séparés, inspection, reprise, modification de recette sans compilation et tableau de réception complet. |
-| 6 | Extensions selon les jeux | Routage avec conservation en transit, écritures équilibrées, décisions et oubli reproductibles, bilans énergétique et thermique. |
+| 6 | Extensions selon les besoins des applications | Routage avec conservation en transit, écritures équilibrées, décisions et oubli reproductibles, bilans énergétique et thermique. |
 
 Après chaque phase, exécuter cargo build --workspace --locked, cargo test
 --workspace --locked, cargo clippy --workspace --all-targets --locked -- -D warnings,
