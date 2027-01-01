@@ -1,7 +1,7 @@
 # Maquette de contenu · Mon premier atelier
 
 Ces fichiers illustrent le [contrat des éditeurs](../../docs/contenus-editeurs.md).
-Le format v1 est proposé. sim_content lit aujourd’hui le catalogue de ressources.
+Le format v1 est proposé. sim_content lit aujourd’hui les ressources et la recette.
 Les autres fichiers et l’exécution du scénario sont prévus aux phases suivantes.
 
 | Document | Schéma à éprouver |

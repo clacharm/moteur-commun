@@ -1,0 +1,8 @@
+# Keep the keys on the left and the {names} in braces. Translate the text on the right.
+schema_version = 1
+locale = "en"
+
+[messages]
+"industry.blocked.power" = "not enough power"
+"industry.blocked.energy" = "not enough energy left for a full cycle"
+"industry.blocked.overflow" = "beyond the limits of the simulation"

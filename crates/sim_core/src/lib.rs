@@ -108,6 +108,11 @@ impl<T> Scheduler<T> {
         Some(sequence)
     }
 
+    /// Date de la première action.
+    pub fn next_date(&self) -> Option<SimTime> {
+        self.pending.first_key_value().map(|(key, _)| key.at)
+    }
+
     /// Retire la première action si elle est due, borne incluse.
     pub fn pop_due(&mut self, target: SimTime) -> Option<(SimTime, Sequence, T)> {
         if self.pending.first_key_value()?.0.at > target {

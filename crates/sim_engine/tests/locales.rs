@@ -13,6 +13,7 @@ fn every_error_is_translated() {
         Error::PastTarget,
         Error::DuplicateSystem,
         Error::UnknownSystem,
+        Error::UnknownMachine,
         Error::TimeOverflow,
         Error::SequenceExhausted,
         Error::Running,

@@ -22,16 +22,18 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 |---|---|
 | Advance time, pause, step, change speed | `engine::Engine` |
 | Run something at a regular interval | `Engine::register`, then react to `Event::Tick` |
-| Store things, reserve them, move them | `resources::Stores` |
-| Describe resources in files | `content::Catalog` |
+| Do something once, at a given date | `Engine::schedule`, then react to `Event::Due` |
+| Store things, reserve them, move them | `resources::Stores`, or `Engine::stores_mut` |
+| Make things with machines | `industry::Recipe` and `Engine::add_machine` |
+| Describe resources and recipes in files | `content::Catalog` |
 | Compute with mass, power or energy | `units::{Mass, Power, Energy}` |
 | Show texts in several languages | `localization::Translations` |
 
-**Not available yet:** recipes, machines, one-off appointments, saved games, scenarios, transport, money, agents, heat. Do not look for them in the code, and do not assume they exist. The roadmap is in the README.
+**Not available yet:** saved games, scenarios, transport, money, agents, heat, wear of machines, net requirements of an order. Do not look for them in the code, and do not assume they exist. The roadmap is in the README.
 
 ## Rules to know
 
-1. **The application owns the world.** The engine keeps the time and tells you what happened. You keep `Engine`, `Stores` and your own state side by side.
+1. **The application owns the world.** The engine keeps the time, the stocks and the machines, and tells you what happened. Your own rules and state stay on your side.
 2. **Nothing is half done.** An operation that returns an error has changed nothing.
 3. **No rounding.** Amounts are whole numbers. A conversion that would lose something returns `None`.
 4. **Same inputs, same results.** Do not read the system clock, and do not loop over a `HashMap`, in code that changes the world.
@@ -66,6 +68,10 @@ engine.pause();
 engine.step(|_, _| {}).unwrap();
 assert_eq!(engine.now(), SimTime(31 * SECOND));
 engine.resume();
+
+// An appointment happens once, unless you cancel it.
+let arrival = engine.schedule(SimTime(40 * SECOND)).unwrap();
+assert!(engine.cancel(arrival));
 ```
 
 In a real-time program, call `drive` with the time elapsed since your last call, instead of `run_until`. The speed is a fraction of two non-zero numbers:
@@ -115,11 +121,11 @@ stores.transfer(Line::new(shelf, chair, 1), shop).unwrap();
 assert_eq!(stores.balance(shop, chair).unwrap().total, 1);
 ```
 
-To read the state, use `balance` (with `free` and `room`) and `pending`, the number of open jobs.
+`check` tells you whether `reserve` would succeed, without changing anything. To read the state, use `balance` (with `free` and `room`) and `pending`, the number of open jobs.
 
 Room freed by the inputs does not count for the outputs: the inputs are still there during the job.
 
-## Describe resources in files
+## Describe resources and recipes in files
 
 You read the files yourself and give their name and text. Keys look like `space:name`, in lowercase ASCII. Without `quantum_mg`, a resource counts objects; with it, one unit of stock is that mass.
 
@@ -133,6 +139,13 @@ schema_version = 1
 id = "mine:ore"
 unit = "kilogram"
 quantum_mg = 1_000_000
+
+[[recipes]]
+id = "mine:sort_ore"
+duration_seconds = 60
+power_w = 2000
+inputs = [{ resource = "mine:ore", quantity = 10 }]
+outputs = [{ resource = "mine:ore", quantity = 9 }]
 "#;
 let catalog = Catalog::load([("ore.toml", text)]).unwrap();
 let id = catalog.resource_id("mine:ore").unwrap(); // give this to `Stores`
@@ -140,49 +153,67 @@ let ore = catalog.resource(id).unwrap();
 assert_eq!(ore.amount_of(Mass::from_kilograms(6_000).unwrap()), Some(6_000));
 assert_eq!(ore.amount_of(Mass::from_grams(1).unwrap()), None); // would need rounding
 
+assert!(catalog.recipe("mine:sort_ore").is_some()); // give this to `add_machine`
+
 // All the errors come at once, with their place.
 let errors = Catalog::load([("bad.toml", "schema_version = 1\ncolour = 2")]).unwrap_err();
 assert_eq!(errors[0].to_string(), "bad.toml:2: colour: unknown field");
 ```
 
-`resources` lists every definition in the order of the keys. A `ResourceId` may change when the content changes. Save the keys, never the identifiers.
+A recipe may use resources of another file. `power_w` is optional. `resources` and `recipes` list every definition in the order of the keys. A `ResourceId` may change when the content changes. Save the keys, never the identifiers.
 
-## Put them together
+## Run machines
 
-Each tick finishes a job and starts the next one. The world stops by itself when the wood runs out.
+The engine has its own stocks. Prepare them with `stores_mut`, add machines, and advance the time: each machine starts as soon as it has its inputs, the room for its outputs and its power. It starts again by itself.
 
 ```rust
-use simwright::engine::{Engine, SimDuration, SimTime, SystemId};
-use simwright::resources::{Line, ResourceId, Stores};
+use simwright::engine::{Command, Engine, Event, SimDuration, SimTime};
+use simwright::industry::{Blocked, Recipe, Status};
+use simwright::resources::{Refusal, ResourceId};
 use simwright::units::{Energy, Power};
 
 let (wood, chair) = (ResourceId(1), ResourceId(2));
-let mut stores = Stores::default();
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let stores = engine.stores_mut();
 let shelf = stores.add_inventory().unwrap();
 stores.open(shelf, wood, 100, 10).unwrap();
 stores.open(shelf, chair, 100, 0).unwrap();
 
-let cycle = SimDuration::from_secs(10).unwrap();
-let mut engine = Engine::new(cycle);
-engine.register(SystemId(1), cycle).unwrap();
-
-let start = |stores: &mut Stores| {
-    stores.reserve(&[Line::new(shelf, wood, 4)], &[Line::new(shelf, chair, 1)]).ok()
+let recipe = Recipe {
+    inputs: vec![(wood, 4)],
+    outputs: vec![(chair, 1)],
+    duration: SimDuration::from_secs(10).unwrap(),
+    power: Power::from_watts(500).unwrap(),
 };
-let mut job = start(&mut stores);
-let mut energy = Energy::default();
-engine.run_until(SimTime(60_000_000_000), |_, _| {
-    if let Some(done) = job.take() {
-        stores.complete(done).unwrap();
-        energy = energy.checked_add(Power::from_watts(500).unwrap().during(cycle)).unwrap();
-        job = start(&mut stores);
+engine.set_power_limit(Power::from_watts(800)); // shared by all machines; `None` means no limit
+let saw = engine.add_machine(recipe, shelf, shelf); // takes from, puts into
+
+let mut finished = 0;
+engine.run_until(SimTime(60_000_000_000), |_, event| {
+    if event == Event::Finished(saw) {
+        finished += 1;
     }
 }).unwrap();
 
-assert_eq!(stores.balance(shelf, chair).unwrap().total, 2);
-assert_eq!(stores.balance(shelf, wood).unwrap().total, 2);
-assert_eq!(energy, Energy::from_joules(10_000));
+assert_eq!(finished, 2);
+assert_eq!(engine.stores().balance(shelf, wood).unwrap().total, 2);
+assert_eq!(engine.energy_used(), Energy::from_joules(10_000));
+assert!(matches!(
+    engine.machine(saw),
+    Some(Status::Blocked(Blocked::Stores(Refusal::NotEnoughStock { .. })))
+));
+
+// Stop it later. A cycle in progress always ends.
+engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap();
 ```
+
+- At one date, the order is: cycles that end, appointments, commands, periodic systems, then cycles that start. Machines go in the order you added them, so the first one gets the last piece.
+- Inputs are reserved at the start and leave the stock at the end, when the outputs appear.
+- `Event::Blocked` comes once for each cause. A new delivery or a finished cycle wakes the machine by itself.
+- During the simulation, move goods with `Command::Transfer`: it is dated, so a replay gives the same result. It answers with `Event::Transferred` or `Event::Refused`.
+- `set_cycles(machine, Some(8))` makes a machine stop after 8 more cycles; its status is then `Done`.
+- To share one tool or one worker between machines, make it a resource: each recipe takes 1 and gives 1 back. Give it a capacity of one more than the number you own, because the tool is still there while its return is promised.
+- `set_energy_budget` limits the total energy since the start. A cycle starts only if the whole cycle fits. `power_used` gives the power taken now.
 
 ## Show texts in several languages
 
@@ -190,13 +221,14 @@ Write one TOML file per language and include it in your program. Add the files o
 
 ```rust
 use simwright::localization::{Translations, requested_language};
-use simwright::{engine, resources};
+use simwright::{engine, industry, resources};
 
 let en = "schema_version = 1\nlocale = \"en\"\n[messages]\n\"stock.left\" = \"Left: {count}\"";
 let fr = "schema_version = 1\nlocale = \"fr\"\n[messages]\n\"stock.left\" = \"Reste : {count}\"";
 let files = [en, fr].into_iter()
     .chain(engine::LOCALES.iter().copied())
-    .chain(resources::LOCALES.iter().copied());
+    .chain(resources::LOCALES.iter().copied())
+    .chain(industry::LOCALES.iter().copied());
 let texts = Translations::new("en", files).unwrap();
 assert!(texts.problems().is_empty()); // put this line in one of your tests
 
