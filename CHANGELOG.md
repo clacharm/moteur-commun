@@ -8,11 +8,14 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 - `sim_core`: simulated dates and durations in nanoseconds, and an agenda ordered by date, phase, priority, identifier and sequence.
 - `sim_engine`: periodic systems, dated commands to enable or suspend them, pause, single step, resume, rational speed and direct run to a date.
+- `sim_units`: exact mass, power and energy.
+- `sim_resources`: stocks with capacity, atomic reservations and transfers, and translated refusals.
+- `sim_content`: resource catalogue in TOML, with every error reported by file and line.
 - `sim_localization`: translated texts in one TOML file per language, with fallback and a check for incomplete translations.
 - English and French texts for the errors of `sim_engine`, with `Error::key`.
 - Tests for ordering, bounds, pause, speed and overflow.
 - Specifications and roadmap, rules for applications, and plans for content and editors.
-- Example content in TOML, not loaded by the engine yet.
+- Example content in TOML. Only the resource catalogue is loaded today.
 - Checks run locally and in CI: formatting, Clippy, tests, coverage, dependency audit and secret scan.
 - Contributing guide.
 - GPL-3.0-or-later license.

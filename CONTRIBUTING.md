@@ -49,10 +49,12 @@ The CI runs the same checks and scans the whole history for secrets.
 
 You do not need to know Rust to translate the texts.
 
-1. Copy `crates/sim_engine/locales/en.toml` to a file named after your language, such as `de.toml` or `es.toml`.
+The engine has two folders of texts: `crates/sim_engine/locales` and `crates/sim_resources/locales`. In each of them:
+
+1. Copy `en.toml` to a file named after your language, such as `de.toml` or `es.toml`.
 2. Set `locale` to the same code and translate the text on the right. Keep the keys, and keep the names in braces, such as `{count}`; you may move them.
-3. Add the file to the `LOCALES` list in `crates/sim_engine/src/lib.rs`, like the others.
-4. Run `cargo test -p sim_engine`: it names every missing text.
+3. Add the file to the `LOCALES` list in the `src/lib.rs` next to that folder, like the others.
+4. Run `cargo test --workspace`: it names every missing text.
 
 ## Languages and commits
 
