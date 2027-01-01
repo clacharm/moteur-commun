@@ -313,6 +313,7 @@ fn the_size_of_an_order_changes_at_its_date() {
     let stranger = Shop::new(1, 1, 3).machines[2];
     for command in [
         Command::SetPriority(stranger, 1),
+        Command::SetKeepInputs(stranger, true),
         Command::SetCycles {
             machine: stranger,
             cycles: None,
@@ -453,4 +454,164 @@ fn a_machine_waits_for_shared_space_and_restarts() {
     assert!(shop.log.contains(&(35, Event::Started(shop.machines[0]))));
     shop.run(45);
     assert_eq!(shop.products(), 2);
+}
+
+const AXLE: ResourceId = ResourceId(3);
+const WHEEL: ResourceId = ResourceId(4);
+const BENCH: ResourceId = ResourceId(5);
+
+/// Un seul établi. Une voiture attend ses roues, une toupie veut les mêmes axes, et
+/// les roues se fabriquent sur le même établi. Machines : voiture, toupie, roues.
+fn toys(axles: u64, keep: bool) -> Shop {
+    let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+    let stores = engine.stores_mut();
+    let (yard, shelf) = (stores.add_inventory().unwrap(), stores.add_inventory().unwrap());
+    for (resource, amount) in [(AXLE, axles), (WHEEL, 0), (BENCH, 1), (WOOD, 2), (PRODUCT, 0)] {
+        stores.open(yard, resource, 100, amount).unwrap();
+    }
+    stores.open(shelf, WHEEL, 100, 8).unwrap();
+    let recipes: [(&[_], _); 3] = [
+        (&[(AXLE, 2), (WHEEL, 4), (BENCH, 1)], (PRODUCT, 1)),
+        (&[(AXLE, 1), (BENCH, 1)], (PRODUCT, 1)),
+        (&[(WOOD, 2), (BENCH, 1)], (WHEEL, 4)),
+    ];
+    let machines: Vec<_> = recipes
+        .into_iter()
+        .map(|(inputs, output)| {
+            let recipe = Recipe {
+                inputs: inputs.to_vec(),
+                outputs: vec![output, (BENCH, 1)],
+                duration: SimDuration::from_secs(10).unwrap(),
+                power: Power::from_watts(1).unwrap(),
+            };
+            engine.add_machine(recipe, yard, yard)
+        })
+        .collect();
+    engine.set_keep_inputs(machines[0], keep).unwrap();
+    Shop {
+        engine,
+        yard,
+        shelf,
+        machines,
+        log: Vec::new(),
+    }
+}
+
+/// Départs : date et rang de la machine.
+fn starts(shop: &Shop) -> Vec<(u64, usize)> {
+    shop.log
+        .iter()
+        .filter_map(|(at, event)| match event {
+            Event::Started(id) => Some((*at, shop.machines.iter().position(|known| known == id).unwrap())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_blocked_machine_can_keep_its_free_parts() {
+    // Sans le réglage, la toupie prend les axes et la voiture n'est jamais faite.
+    let mut shop = toys(2, false);
+    shop.run(50);
+    assert_eq!(starts(&shop), [(0, 1), (10, 1), (20, 2)]);
+    // Avec lui, les axes attendent. L'établi reste libre pour fabriquer les roues.
+    let mut shop = toys(2, true);
+    shop.run(5);
+    assert_eq!(
+        shop.engine.machine(shop.machines[1]),
+        Some(Status::Blocked(Blocked::Stores(Refusal::NotEnoughStock {
+            needed: Line::new(shop.yard, AXLE, 1),
+            free: 0
+        })))
+    );
+    // Rien n'est réservé dans les stocks : ce sont les départs qui respectent l'ordre.
+    assert_eq!(shop.engine.stores().balance(shop.yard, AXLE).unwrap().free(), 2);
+    shop.run(50);
+    assert_eq!(starts(&shop), [(0, 2), (10, 0)]);
+}
+
+#[test]
+fn a_machine_keeps_only_what_it_needs_and_only_from_the_next_ones() {
+    // Le troisième axe ne sert pas à la voiture.
+    let mut shop = toys(3, true);
+    shop.run(50);
+    assert_eq!(starts(&shop), [(0, 1), (10, 2), (20, 0)]);
+    // Une machine servie avant elle prend les axes.
+    let mut shop = toys(2, true);
+    shop.engine.set_priority(shop.machines[0], 1).unwrap();
+    shop.run(50);
+    assert_eq!(starts(&shop), [(0, 1), (10, 1), (20, 2)]);
+}
+
+#[test]
+fn keeping_parts_changes_at_its_date() {
+    let mut shop = toys(2, true);
+    let car = shop.machines[0];
+    shop.engine.set_cycles(shop.machines[2], Some(0)).unwrap();
+    for second in [15, 16] {
+        shop.engine
+            .submit(SimTime(second * SECOND), Command::SetKeepInputs(car, false))
+            .unwrap();
+    }
+    shop.run(20);
+    assert_eq!(starts(&shop), [(15, 1)]);
+    // Répéter la même valeur ne produit aucun événement.
+    assert_eq!(
+        shop.count(|event| *event == Event::KeepInputsChanged(car, false)),
+        1
+    );
+    // Arrêtée, une machine ne garde rien.
+    let mut shop = toys(2, true);
+    shop.engine.set_cycles(shop.machines[2], Some(0)).unwrap();
+    shop.engine
+        .submit(SimTime(5 * SECOND), Command::SetMachine(shop.machines[0], false))
+        .unwrap();
+    shop.run(5);
+    assert_eq!(starts(&shop), [(5, 1)]);
+    let stranger = shop.machines[2];
+    let mut empty = Engine::new(SimDuration::from_secs(1).unwrap());
+    assert_eq!(empty.set_keep_inputs(stranger, true), Err(Error::UnknownMachine));
+}
+
+/// Deux machines gardent chacune ce que l'autre attend : la première est servie, puis la seconde.
+#[test]
+fn two_machines_that_keep_parts_never_block_each_other() {
+    let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+    let stores = engine.stores_mut();
+    let (yard, reserve) = (stores.add_inventory().unwrap(), stores.add_inventory().unwrap());
+    for resource in [AXLE, WHEEL] {
+        stores.open(yard, resource, 100, 1).unwrap();
+        stores.open(reserve, resource, 100, 50).unwrap();
+    }
+    stores.open(yard, PRODUCT, 100, 0).unwrap();
+    let machines: Vec<_> = [[(AXLE, 2), (WHEEL, 1)], [(AXLE, 1), (WHEEL, 2)]]
+        .into_iter()
+        .map(|inputs| {
+            let recipe = Recipe {
+                inputs: inputs.to_vec(),
+                outputs: vec![(PRODUCT, 1)],
+                duration: SimDuration::from_secs(10).unwrap(),
+                power: Power::from_watts(1).unwrap(),
+            };
+            let machine = engine.add_machine(recipe, yard, yard);
+            engine.set_keep_inputs(machine, true).unwrap();
+            engine.set_cycles(machine, Some(1)).unwrap();
+            machine
+        })
+        .collect();
+    for (second, resource, amount) in [(5, AXLE, 1), (20, WHEEL, 2), (25, AXLE, 1)] {
+        let line = Line::new(reserve, resource, amount);
+        engine
+            .submit(SimTime(second * SECOND), Command::Transfer(line, yard))
+            .unwrap();
+    }
+    let mut shop = Shop {
+        engine,
+        yard,
+        shelf: reserve,
+        machines,
+        log: Vec::new(),
+    };
+    shop.run(40);
+    assert_eq!(starts(&shop), [(5, 0), (25, 1)]);
 }

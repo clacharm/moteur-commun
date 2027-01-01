@@ -174,6 +174,33 @@ cycles = { machine = "workshop:lathe" }
 }
 
 #[test]
+fn a_machine_can_keep_its_inputs() {
+    let extra = r#"keep_inputs = true
+[[commands]]
+at_seconds = 5
+keep_inputs = { machine = "workshop:saw", value = false }
+"#;
+    let mut scenario = load(&(REFERENCE.to_owned() + extra));
+    let saw = scenario.names.machines["workshop:saw"];
+    let log = run(&mut scenario.engine, 6);
+    // L'événement n'existe que si le réglage était actif au départ.
+    assert!(log.contains(&(5, Event::KeepInputsChanged(saw, false))));
+    let wrong = extra
+        .replace("keep_inputs = true", "keep_inputs = 1")
+        .replace(", value = false", "");
+    let found = errors(&(REFERENCE.to_owned() + &wrong));
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found[0].ends_with("machines[0].keep_inputs: expected true or false"),
+        "{found:?}"
+    );
+    assert!(
+        found[1].ends_with("commands[0].keep_inputs.value: expected true or false"),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_place_can_share_its_capacity() {
     let hold = r#"
 [[inventories]]
@@ -310,7 +337,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, priority, cycles and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, priority, cycles, keep_inputs and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",

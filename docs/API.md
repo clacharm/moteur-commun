@@ -15,6 +15,7 @@ pub enum Command {
     SetEnabled(SystemId, bool),
     SetMachine(MachineId, bool),
     SetPriority(MachineId, u32),
+    SetKeepInputs(MachineId, bool),
     SetCycles {
         machine: MachineId,
         cycles: Option<u64>,
@@ -32,6 +33,7 @@ pub enum Event {
     Blocked(MachineId, Blocked),
     MachineChanged(MachineId, bool),
     PriorityChanged(MachineId, u32),
+    KeepInputsChanged(MachineId, bool),
     CyclesChanged(MachineId, Option<u64>),
     Transferred(Sequence),
     Refused(Sequence, Refusal),
@@ -74,6 +76,7 @@ pub fn stores_mut(&mut self) -> &mut Stores
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
 pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> Result<(), Error>
 pub fn set_priority(&mut self, id: MachineId, priority: u32) -> Result<(), Error>
+pub fn set_keep_inputs(&mut self, id: MachineId, keep: bool) -> Result<(), Error>
 pub fn machine(&self, id: MachineId) -> Option<Status>
 pub fn set_power_limit(&mut self, limit: Option<Power>)
 pub fn set_energy_budget(&mut self, budget: Option<Energy>)
@@ -245,6 +248,7 @@ pub fn set_energy_budget(&mut self, budget: Option<Energy>)
 pub fn set_enabled(&mut self, id: MachineId, enabled: bool) -> Option<bool>
 pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> bool
 pub fn set_priority(&mut self, id: MachineId, priority: u32) -> Option<bool>
+pub fn set_keep_inputs(&mut self, id: MachineId, keep: bool) -> Option<bool>
 pub fn status(&self, id: MachineId) -> Option<Status>
 pub fn power_used(&self) -> Power
 pub fn energy_used(&self, now: SimTime) -> Energy
