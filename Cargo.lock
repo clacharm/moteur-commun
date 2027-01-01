@@ -72,6 +72,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim_content"
+version = "0.1.0"
+dependencies = [
+ "sim_resources",
+ "sim_units",
+ "toml",
+]
+
+[[package]]
 name = "sim_core"
 version = "0.1.0"
 

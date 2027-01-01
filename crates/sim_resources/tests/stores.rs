@@ -155,6 +155,12 @@ fn invalid_requests_are_named_and_translated() {
     }
 }
 
+#[test]
+fn every_language_file_is_listed() {
+    let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/locales")).unwrap();
+    assert_eq!(files.count(), LOCALES.len());
+}
+
 /// Toutes les suites de cinq opérations sur un très petit monde.
 #[test]
 fn every_short_history_keeps_the_balances() {

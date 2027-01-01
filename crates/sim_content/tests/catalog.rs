@@ -1,0 +1,123 @@
+//! Lecture des fichiers de contenu et diagnostics.
+#![allow(clippy::unwrap_used)]
+
+use sim_content::{Catalog, Measure};
+use sim_resources::{Line, Stores};
+use sim_units::Mass;
+
+const WOOD: &str = "schema_version = 1\n[[resources]]\nid = \"shop:wood\"\nunit = \"piece\"\n";
+const ORE: &str =
+    "schema_version = 1\n[[resources]]\nid = \"mine:ore\"\nunit = \"kilogram\"\nquantum_mg = 1_000_000\n";
+
+fn errors(text: &str) -> Vec<String> {
+    let found = Catalog::load([("a.toml", text)]).unwrap_err();
+    found.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn identifiers_do_not_depend_on_file_order() {
+    let catalog = Catalog::load([("a", WOOD), ("b", ORE)]).unwrap();
+    assert_eq!(Catalog::load([("z", ORE), ("y", WOOD)]).unwrap(), catalog);
+    let keys: Vec<_> = catalog
+        .resources()
+        .map(|resource| resource.key.as_str())
+        .collect();
+    assert_eq!(keys, ["mine:ore", "shop:wood"]);
+    let wood = catalog.resource_id("shop:wood").unwrap();
+    assert_eq!(catalog.resource(wood).unwrap().measure, Measure::Count);
+    assert_eq!(catalog.resource_id("shop:iron"), None);
+}
+
+#[test]
+fn a_mass_fills_a_store_without_rounding() {
+    let catalog = Catalog::load([("ore.toml", ORE), ("wood.toml", WOOD)]).unwrap();
+    let id = catalog.resource_id("mine:ore").unwrap();
+    let ore = catalog.resource(id).unwrap();
+    let amount = |kilograms| ore.amount_of(Mass::from_kilograms(kilograms).unwrap()).unwrap();
+    let mut stores = Stores::default();
+    let (hold, dock) = (stores.add_inventory().unwrap(), stores.add_inventory().unwrap());
+    stores.open(hold, id, amount(15_000), amount(15_000)).unwrap();
+    stores.open(dock, id, amount(6_000), 0).unwrap();
+    stores.transfer(Line::new(hold, id, amount(6_000)), dock).unwrap();
+    assert_eq!(stores.balance(hold, id).unwrap().total, amount(9_000));
+    assert_eq!(ore.amount_of(Mass::from_grams(1).unwrap()), None);
+    let wood = catalog
+        .resource(catalog.resource_id("shop:wood").unwrap())
+        .unwrap();
+    assert_eq!(wood.amount_of(Mass::from_kilograms(1).unwrap()), None);
+}
+
+#[test]
+fn every_error_is_reported_with_its_line() {
+    let text = "schema_version = 1\ncolour = 2\n\n[[resources]]\nid = \"Wood\"\nunit = 3\n\n[[resources]]\nid = \"shop:nail\"\nquantum_mg = 0\nweight = 1\n";
+    assert_eq!(
+        errors(text),
+        [
+            "a.toml:2: colour: unknown field",
+            "a.toml:5: resources[0].id: expected a key such as \"workshop:plank\"",
+            "a.toml:6: resources[0].unit: expected a name such as \"piece\"",
+            "a.toml:8: resources[1].unit: missing field",
+            "a.toml:10: resources[1].quantum_mg: expected a whole number, 1 or more",
+            "a.toml:11: resources[1].weight: unknown field",
+        ]
+    );
+}
+
+#[test]
+fn documents_of_another_shape_are_refused() {
+    for (text, expected) in [
+        ("a = ", "a.toml:1: invalid TOML"),
+        ("\n\nid = \"a\" b", "a.toml:3: invalid TOML"),
+        ("", "a.toml:1: schema_version: missing field"),
+        (
+            "schema_version = 2\nfuture = 1",
+            "a.toml:1: schema_version: expected",
+        ),
+        ("schema_version = \"1\"", "a.toml:1: schema_version: expected"),
+        (
+            "schema_version = 1\nresources = 3",
+            "a.toml:2: resources: expected a list",
+        ),
+        (
+            "schema_version = 1\nresources = [3]",
+            "a.toml:2: resources[0]: expected a table",
+        ),
+    ] {
+        let found = errors(text);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with(expected), "{found:?}");
+    }
+    for key in [
+        "wood",
+        ":wood",
+        "shop:",
+        "shop:Wood",
+        "shop:1",
+        "a:b:c",
+        "shop:wo od",
+    ] {
+        assert_eq!(errors(&WOOD.replace("shop:wood", key)).len(), 1, "{key}");
+    }
+}
+
+#[test]
+fn duplicates_name_the_first_definition() {
+    let expected = ["b.toml:2: shop:wood: already defined in a.toml:2"];
+    for files in [
+        [("a.toml", WOOD), ("b.toml", WOOD)],
+        [("b.toml", WOOD), ("a.toml", WOOD)],
+    ] {
+        let found = Catalog::load(files).unwrap_err();
+        assert_eq!(
+            found.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn published_example_loads() {
+    let text = include_str!("../../../examples/content/catalog.toml");
+    let catalog = Catalog::load([("catalog.toml", text)]).unwrap();
+    assert!(catalog.resource_id("factory:wood_log").is_some());
+}
