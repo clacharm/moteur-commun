@@ -1,0 +1,6 @@
+# Garder les clés à gauche et les {noms} entre accolades. Traduire le texte à droite.
+schema_version = 1
+locale = "fr"
+
+[messages]
+"replay.divergence" = "la partie rejouée ne suit plus l'originale"

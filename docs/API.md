@@ -24,6 +24,9 @@ pub enum Command {
     TransferAll(Vec<(Line, InventoryId)>),
 }
 
+// impl Command
+pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
+
 pub enum Event {
     EnabledChanged(SystemId, bool),
     Tick(SystemId),
@@ -63,6 +66,7 @@ pub struct Engine {
 // impl Engine
 pub fn new(step_size: SimDuration) -> Self
 pub fn now(&self) -> SimTime
+pub fn same_world(&self, other: &Self) -> bool
 pub fn is_paused(&self) -> bool
 pub fn pause(&mut self)
 pub fn resume(&mut self)
@@ -374,6 +378,82 @@ pub fn save(engine: &Engine, catalog: &Catalog, application: &str) -> Result<Str
 pub fn load(text: &str, catalog: &Catalog) -> Result<Loaded, Error>
 
 pub fn write_file(path: &Path, text: &str) -> io::Result<()>
+```
+
+## `simwright::replay`
+
+```rust
+pub const SCHEMA_VERSION: u64
+
+pub const LOCALES: &[&str]
+
+pub enum Request {
+    Submit {
+        at: SimTime,
+        command: Command,
+    },
+    Schedule(SimTime),
+    Cancel(AppointmentId),
+}
+
+pub enum Answer {
+    Submitted(Sequence),
+    Scheduled(AppointmentId),
+    Cancelled(bool),
+    Refused(Error),
+}
+
+pub struct Entry {
+    pub received: SimTime,
+    pub request: Request,
+    pub answer: Answer,
+}
+
+pub struct Divergence {
+    pub index: usize,
+    pub received: SimTime,
+    pub expected: Answer,
+    pub found: Answer,
+}
+
+// impl Divergence
+pub fn key(&self) -> &'static str
+
+pub struct Journal {
+    // private fields
+}
+
+// impl Journal
+pub fn entries(&self) -> &[Entry]
+pub fn date(&self) -> SimTime
+pub fn replay(&self, emit: impl FnMut(SimTime, Event)) -> Result<Engine, Divergence>
+pub fn replay_until(
+    &self,
+    date: SimTime,
+    mut emit: impl FnMut(SimTime, Event),
+) -> Result<Engine, Divergence>
+pub fn save(&self, catalog: &Catalog) -> Result<String, FileError>
+pub fn load(text: &str, catalog: &Catalog) -> Result<Self, FileError>
+
+pub struct Recorder {
+    // private fields
+}
+
+// impl Recorder
+pub fn new(engine: Engine) -> Self
+pub fn continue_from(engine: Engine, journal: Journal) -> Option<Self>
+pub fn engine(&self) -> &Engine
+pub fn journal(&self) -> &Journal
+pub fn into_parts(self) -> (Engine, Journal)
+pub fn submit(&mut self, at: SimTime, command: Command) -> Result<Sequence, Error>
+pub fn schedule(&mut self, at: SimTime) -> Result<AppointmentId, Error>
+pub fn cancel(&mut self, id: AppointmentId) -> bool
+pub fn pause(&mut self)
+pub fn resume(&mut self)
+pub fn set_speed(&mut self, numerator: NonZeroU32, denominator: NonZeroU32)
+pub fn step(&mut self, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
+pub fn drive(&mut self, elapsed: Duration, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
+pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
 ```
 
 ## `simwright::units`

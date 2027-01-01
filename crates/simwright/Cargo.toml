@@ -15,6 +15,7 @@ sim_engine.workspace = true
 sim_industry.workspace = true
 sim_localization.workspace = true
 sim_persistence.workspace = true
+sim_replay.workspace = true
 sim_resources.workspace = true
 sim_scenario.workspace = true
 sim_units.workspace = true

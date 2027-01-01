@@ -18,6 +18,7 @@ The `simwright` library gives access to everything. Behind it, the workspace hol
 - [`sim_content`](crates/sim_content/src/lib.rs): reads resources and recipes from TOML files and reports every error with its file and line.
 - [`sim_scenario`](crates/sim_scenario/src/lib.rs): reads the start of a simulation from a TOML file: stocks, machines and dated commands. See the [reference workshop](examples/workshop/scenario.toml).
 - [`sim_persistence`](crates/sim_persistence/src/lib.rs): saves a simulation to a TOML text and resumes it exactly. Damaged files are refused.
+- [`sim_replay`](crates/sim_replay/src/lib.rs): records the requests of a game and replays it to get the same state and events.
 - [`sim_localization`](crates/sim_localization/src/lib.rs): translated texts, one TOML file per language.
 
 The only direct external dependencies of the library are `toml` and `serde`. The command-line program, in [`sim_cli`](crates/sim_cli/src/main.rs), also uses `clap`.

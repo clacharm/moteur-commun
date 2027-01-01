@@ -268,6 +268,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim_replay"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sim_content",
+ "sim_engine",
+ "sim_industry",
+ "sim_localization",
+ "sim_persistence",
+ "sim_resources",
+ "sim_units",
+ "toml",
+]
+
+[[package]]
 name = "sim_resources"
 version = "0.1.0"
 dependencies = [
@@ -306,6 +321,7 @@ dependencies = [
  "sim_industry",
  "sim_localization",
  "sim_persistence",
+ "sim_replay",
  "sim_resources",
  "sim_scenario",
  "sim_units",
