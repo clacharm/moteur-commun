@@ -266,6 +266,12 @@ puis résoudre les références en ordre stable. Rapporter fichier, chemin, vale
 contrainte, par exemple « recipes[0].duration_s vaut 0, durée positive requise ».
 Vérifier en phase 5 qu’une recette modifiée fonctionne avec le même exécutable.
 
+**Décision du 1er janvier 2027.** sim_units définit ses propres types entiers (masse en
+milligrammes, puissance en milliwatts, énergie en picojoules) plutôt que d’intégrer uom
+ou dimensioned. Trois grandeurs suffisent aujourd’hui, le calcul reste exact et la
+compilation n’ajoute aucune dépendance. Réexaminer uom si les lois physiques demandent
+de nombreuses dimensions dérivées. Les deux bibliothèques n’ont pas été comparées par mesure.
+
 ### Sélection préalable
 
 Phase 1 avec la bibliothèque standard. Le modèle propose clap et thiserror.

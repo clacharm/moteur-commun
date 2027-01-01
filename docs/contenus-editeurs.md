@@ -1,7 +1,8 @@
 # Contenus, scénarios et éditeurs communs
 
 Complément aux [directives pour les applications](architecture-clients.md). Architecture cible
-à valider. Seules sim_core, sim_engine et sim_localization existent à ce stade.
+à valider. Existent à ce stade : sim_core, sim_engine, sim_units,
+sim_resources, sim_localization et un premier sim_content limité aux ressources.
 
 ## Répartition des sept responsabilités
 

@@ -1,4 +1,6 @@
+# Loaded by sim_content. Amounts count pieces, or quanta when quantum_mg is given.
 schema_version = 1
+
 [[resources]]
 id = "factory:wood_log"
 unit = "piece"
@@ -10,10 +12,8 @@ unit = "piece"
 [[resources]]
 id = "factory:sawdust"
 unit = "portion"
+quantum_mg = 500_000
 
 [[resources]]
 id = "factory:wooden_crate"
 unit = "piece"
-
-[[agents]]
-id = "factory:worker"

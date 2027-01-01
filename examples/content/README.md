@@ -1,12 +1,13 @@
 # Maquette de contenu · Mon premier atelier
 
 Ces fichiers illustrent le [contrat des éditeurs](../../docs/contenus-editeurs.md).
-Le format v1 est proposé. La façade actuelle fournit l’horloge et l’agenda.
-La lecture métier et l’exécution du scénario sont prévues aux phases suivantes.
+Le format v1 est proposé. sim_content lit aujourd’hui le catalogue de ressources.
+Les autres fichiers et l’exécution du scénario sont prévus aux phases suivantes.
 
 | Document | Schéma à éprouver |
 |---|---|
-| [Catalogue](catalog.toml) | Ressources discrètes, unité de comptage par définition et type d’agent minimal. |
+| [Catalogue](catalog.toml) | Ressources discrètes, unité de comptage par définition, quantum de masse facultatif. |
+| [Agents](agents.toml) | Type d’agent minimal. |
 | [Machine](machines/wood_cutter.toml) | Références de recettes, puissance, chaleur, maintenance, capacité et références visuelles. |
 | [Recette](recipes/cut_wood.toml) | Durée strictement positive et quantités entières positives. |
 | [Scénario](scenarios/first_workshop.toml) | Date UTC, budget en unités monétaires mineures, entrepôt initial distinct du tampon, instance positionnée en mètres, effectif et objectif. |

@@ -4,17 +4,26 @@
 
 A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. *Moteur commun* is French for "shared engine".
 
-**Status: early prototype, phase 1 of 6.** The engine has a clock, an agenda and periodic systems. Resources, industry, saved games and the command-line program are specified but not written yet. The API will change.
+**Status: early prototype, phase 2 of 6.** The engine has a clock, an agenda, periodic systems, stocks and a first content catalogue. Stocks are not driven by the clock yet. Industry, saved games and the command-line program are specified but not written yet. The API will change.
 
 ## What works today
 
-The workspace holds three libraries:
+The `moteur_commun` library gives access to everything. Behind it, the workspace holds six libraries:
 
 - [`sim_core`](crates/sim_core/src/lib.rs): simulated dates, strictly positive durations and the ordered agenda.
 - [`sim_engine`](crates/sim_engine/src/lib.rs): drives time and exposes commands, queries and events.
-- [`sim_localization`](crates/sim_localization/src/lib.rs): translated texts, one TOML file per language. It is the only one with an external dependency, `toml`.
+- [`sim_units`](crates/sim_units/src/lib.rs): exact mass, power and energy. Mixing two of them does not compile.
+- [`sim_resources`](crates/sim_resources/src/lib.rs): stocks, reservations and transfers. Each operation succeeds completely or changes nothing.
+- [`sim_content`](crates/sim_content/src/lib.rs): reads resources from TOML files and reports every error with its file and line.
+- [`sim_localization`](crates/sim_localization/src/lib.rs): translated texts, one TOML file per language.
+
+The only direct external dependency is `toml`.
 
 You can register periodic systems, enable or suspend them with dated commands, pause, step, resume, and run at any rational speed.
+
+## Use it in your project
+
+Read **[Using Moteur commun](docs/USING.md)**: one short guide with tested examples, written for people and for coding agents. You do not need to read the source code. The exact signatures are in the [API index](docs/API.md).
 
 ## Try it
 
@@ -49,6 +58,27 @@ The [integration tests](crates/sim_engine/tests/timeline.rs) show the other feat
 - `run_until` goes straight to an absolute date, included. While paused, only `step` moves time, by one reference step.
 - `drive` takes the real time elapsed since the host's last call, without any paused time. Fractions of a nanosecond are carried over: at speed 1/3, three 1 ns intervals advance the simulation by exactly 1 ns. Changing the speed ratio resets that remainder.
 
+## How stocks work
+
+A job reserves its inputs and the room for its outputs, then it is completed or released:
+
+```rust
+use sim_resources::{Line, ResourceId, Stores};
+
+let (wood, chair) = (ResourceId(1), ResourceId(2));
+let mut stores = Stores::default();
+let shelf = stores.add_inventory().unwrap();
+stores.open(shelf, wood, 100, 10).unwrap(); // capacity 100, 10 in stock
+stores.open(shelf, chair, 5, 0).unwrap();
+
+let job = stores.reserve(&[Line::new(shelf, wood, 4)], &[Line::new(shelf, chair, 1)]).unwrap();
+assert_eq!(stores.balance(shelf, wood).unwrap().free(), 6);
+stores.complete(job).unwrap();
+assert_eq!(stores.balance(shelf, chair).unwrap().total, 1);
+```
+
+Amounts are whole numbers: pieces, or multiples of a fixed mass chosen for each resource. A mass that would need rounding is refused.
+
 ## Translations
 
 Each language is one TOML file: keys on the left, text on the right, values in braces.
@@ -61,7 +91,7 @@ locale = "de"
 "engine.error.unknown_system" = "unbekanntes System"
 ```
 
-The engine ships its own texts in [English and French](crates/sim_engine/locales). An application adds its files to them. A request such as `de_AT.UTF-8` uses `de-AT`, then `de`, then the reference language. `problems()` lists missing texts, unknown keys and wrong placeholders, so a test can refuse an incomplete translation. Plural rules and number formats are not handled yet. To add a language, see [how to translate](CONTRIBUTING.md#translate).
+The engine ships its own texts in English and French. An application adds its files to them. A request such as `de_AT.UTF-8` uses `de-AT`, then `de`, then the reference language. `problems()` lists missing texts, unknown keys and wrong placeholders, so a test can refuse an incomplete translation. Plural rules and number formats are not handled yet. To add a language, see [how to translate](CONTRIBUTING.md#translate).
 
 ## Design choices
 
@@ -74,20 +104,20 @@ The engine ships its own texts in [English and French](crates/sim_engine/locales
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Clock, agenda, driver | Done |
-| 2 | Units, resources, first content catalogue | Next |
-| 3 | Recipes and machines | Planned |
+| 2 | Units, resources, first content catalogue | Done |
+| 3 | Recipes and machines | Next |
 | 4 | Saved games | Planned |
 | 5 | Scenarios, command-line program, measurements | Planned |
 | 6 | Logistics, economy, agents, energy and heat, as applications need them | Planned |
 
-## Documentation
+## Design documents
 
-The design documents are in French:
+They are in French:
 
 - [Specifications and roadmap](docs/specifications.md)
 - [Rules for applications](docs/architecture-clients.md)
 - [Content and editors](docs/contenus-editeurs.md)
-- [Example content in TOML](examples/content/README.md) (an illustration: the engine does not load it yet)
+- [Example content in TOML](examples/content/README.md) (only the resource catalogue is loaded today)
 - [Quality requirements](docs/exigences.md)
 
 See also the [changelog](CHANGELOG.md) and [how to contribute](CONTRIBUTING.md).

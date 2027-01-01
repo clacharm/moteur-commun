@@ -25,6 +25,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moteur_commun"
+version = "0.1.0"
+dependencies = [
+ "sim_content",
+ "sim_engine",
+ "sim_localization",
+ "sim_resources",
+ "sim_units",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.113"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -72,6 +83,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim_content"
+version = "0.1.0"
+dependencies = [
+ "sim_resources",
+ "sim_units",
+ "toml",
+]
+
+[[package]]
 name = "sim_core"
 version = "0.1.0"
 
@@ -88,6 +108,20 @@ name = "sim_localization"
 version = "0.1.0"
 dependencies = [
  "toml",
+]
+
+[[package]]
+name = "sim_resources"
+version = "0.1.0"
+dependencies = [
+ "sim_localization",
+]
+
+[[package]]
+name = "sim_units"
+version = "0.1.0"
+dependencies = [
+ "sim_core",
 ]
 
 [[package]]

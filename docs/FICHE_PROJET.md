@@ -5,7 +5,7 @@ categorie: outil
 etat: en développement
 niveau: 3
 version: 0.1.0
-prochaine_etape: phase 2, unités, stocks avec réservation et premier catalogue de contenus.
+prochaine_etape: phase 3, recettes et machines reliées à l'horloge.
 verifie_le: 2027-01-01
 ---
 
@@ -17,13 +17,13 @@ Faire évoluer un monde simulé de façon reproductible, sans interface graphiqu
 
 ## Où il en est
 
-**Fait** : phase 1 sur 6 (horloge, agenda, systèmes périodiques, commandes datées, pause, pas à pas, vitesse) ; textes traduits en français et en anglais, un fichier TOML par langue.
+**Fait** : phases 1 et 2 sur 6 (horloge, agenda, systèmes périodiques, commandes datées, pause, pas à pas, vitesse ; unités exactes, stocks avec réservation, catalogue de ressources) ; textes traduits en français et en anglais, un fichier TOML par langue.
 
-**Reste à faire** : phases 2 à 6, voir [les spécifications](specifications.md). Les pluriels et le format des nombres ne sont pas gérés par les traductions.
+**Reste à faire** : phases 3 à 6, voir [les spécifications](specifications.md). Les pluriels et le format des nombres ne sont pas gérés par les traductions.
 
 ## Technique
 
-Rust 1.89 au minimum, édition 2024. Trois bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_localization`. Seule dépendance directe : `toml`.
+Rust 1.89 au minimum, édition 2024. Point d'entrée : `moteur_commun`. Derrière lui, six bibliothèques dans `crates/` : `sim_core`, `sim_engine`, `sim_units`, `sim_resources`, `sim_content`, `sim_localization`. Seule dépendance directe : `toml`.
 
 ## Lancer et tester
 
@@ -37,6 +37,7 @@ Dépôt public : [clacharm/moteur-commun](https://github.com/clacharm/moteur-com
 
 | Document | Présent |
 |---|---|
+| Guide d'utilisation (personnes et agents) | oui, [USING.md](USING.md) et [API.md](API.md), en anglais |
 | README | oui, [README.md](../README.md), en anglais |
 | CHANGELOG | oui, [CHANGELOG.md](../CHANGELOG.md), en anglais |
 | CONTRIBUTING | oui, [CONTRIBUTING.md](../CONTRIBUTING.md), en anglais |

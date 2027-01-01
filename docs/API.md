@@ -1,0 +1,306 @@
+# Public API
+
+Generated from the code. Do not edit: run `UPDATE_API=1 cargo test -p moteur_commun --test documentation`.
+
+For explanations and examples, read [USING.md](USING.md).
+
+## `moteur_commun::engine`
+
+```rust
+pub struct SystemId(pub u64);
+
+pub enum Command {
+    SetEnabled(SystemId, bool),
+}
+
+pub enum Event {
+    EnabledChanged(SystemId, bool),
+    Tick(SystemId),
+    ScheduleExhausted(SystemId),
+}
+
+pub const LOCALES: &[&str]
+
+pub enum Error {
+    ClosedTime,
+    PastTarget,
+    DuplicateSystem,
+    UnknownSystem,
+    TimeOverflow,
+    SequenceExhausted,
+    Running,
+}
+
+// impl Error
+pub fn key(self) -> &'static str
+
+pub struct Engine {
+    // private fields
+}
+
+// impl Engine
+pub fn new(step_size: SimDuration) -> Self
+pub fn now(&self) -> SimTime
+pub fn is_paused(&self) -> bool
+pub fn pause(&mut self)
+pub fn resume(&mut self)
+pub fn set_speed(&mut self, numerator: NonZeroU32, denominator: NonZeroU32)
+pub fn register(&mut self, id: SystemId, period: SimDuration) -> Result<(), Error>
+pub fn enabled(&self, id: SystemId) -> Option<bool>
+pub fn submit(&mut self, at: SimTime, command: Command) -> Result<Sequence, Error>
+pub fn step(&mut self, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
+pub fn drive(
+    &mut self,
+    elapsed: std::time::Duration,
+    emit: impl FnMut(SimTime, Event),
+) -> Result<(), Error>
+pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
+```
+
+## `moteur_commun::resources`
+
+```rust
+pub const LOCALES: &[&str]
+
+pub struct ResourceId(pub u64);
+
+pub struct InventoryId(/* private */);
+
+pub struct ReservationId(/* private */);
+
+pub struct Line {
+    pub inventory: InventoryId,
+    pub resource: ResourceId,
+    pub amount: u64,
+}
+
+// impl Line
+pub const fn new(inventory: InventoryId, resource: ResourceId, amount: u64) -> Self
+
+pub struct Balance {
+    pub total: u64,
+    pub reserved: u64,
+    pub promised: u64,
+    pub capacity: u64,
+}
+
+// impl Balance
+pub fn free(&self) -> u64
+pub fn room(&self) -> u64
+
+pub enum Refusal {
+    UnknownInventory(InventoryId),
+    NotStored(InventoryId, ResourceId),
+    AlreadyStored(InventoryId, ResourceId),
+    UnknownReservation(ReservationId),
+    ZeroAmount,
+    SameInventory,
+    NotEnoughStock {
+        needed: Line,
+        free: u64,
+    },
+    NotEnoughRoom {
+        needed: Line,
+        room: u64,
+    },
+    Overflow,
+}
+
+// impl Refusal
+pub fn key(&self) -> &'static str
+
+pub struct Stores {
+    // private fields
+}
+
+// impl Stores
+pub fn add_inventory(&mut self) -> Result<InventoryId, Refusal>
+pub fn open(
+    &mut self,
+    inventory: InventoryId,
+    resource: ResourceId,
+    capacity: u64,
+    initial: u64,
+) -> Result<(), Refusal>
+pub fn balance(&self, inventory: InventoryId, resource: ResourceId) -> Option<Balance>
+pub fn pending(&self) -> usize
+pub fn reserve(&mut self, inputs: &[Line], outputs: &[Line]) -> Result<ReservationId, Refusal>
+pub fn complete(&mut self, id: ReservationId) -> Result<(), Refusal>
+pub fn release(&mut self, id: ReservationId) -> Result<(), Refusal>
+pub fn transfer(&mut self, from: Line, to: InventoryId) -> Result<(), Refusal>
+```
+
+## `moteur_commun::content`
+
+```rust
+pub const SCHEMA_VERSION: u64
+
+pub enum Measure {
+    Count,
+    Mass {
+        quantum: Mass,
+    },
+}
+
+pub struct Resource {
+    pub key: String,
+    pub unit: String,
+    pub measure: Measure,
+}
+
+// impl Resource
+pub fn amount_of(&self, mass: Mass) -> Option<u64>
+
+pub struct Diagnostic {
+    pub file: String,
+    pub line: usize,
+    pub path: String,
+    pub problem: Problem,
+}
+
+pub enum Problem {
+    Syntax(String),
+    Missing,
+    Unknown,
+    Expected(&'static str),
+    Duplicate {
+        file: String,
+        line: usize,
+    },
+}
+
+pub struct Catalog {
+    // private fields
+}
+
+// impl Catalog
+pub fn load<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, Vec<Diagnostic>>
+pub fn resource_id(&self, key: &str) -> Option<ResourceId>
+pub fn resource(&self, id: ResourceId) -> Option<&Resource>
+pub fn resources(&self) -> impl Iterator<Item = &Resource>
+```
+
+## `moteur_commun::units`
+
+```rust
+pub struct Mass(/* private */);
+
+pub struct Power(/* private */);
+
+pub struct Energy(/* private */);
+
+// impl Mass
+pub const fn from_milligrams(value: u64) -> Self
+pub fn from_grams(value: u64) -> Option<Self>
+pub fn from_kilograms(value: u64) -> Option<Self>
+pub const fn milligrams(self) -> u64
+pub fn checked_add(self, other: Self) -> Option<Self>
+pub fn checked_sub(self, other: Self) -> Option<Self>
+pub fn in_quanta(self, quantum: Self) -> Option<u64>
+
+// impl Power
+pub const fn from_milliwatts(value: u64) -> Self
+pub fn from_watts(value: u64) -> Option<Self>
+pub const fn milliwatts(self) -> u64
+pub fn checked_add(self, other: Self) -> Option<Self>
+pub fn checked_sub(self, other: Self) -> Option<Self>
+pub fn during(self, duration: SimDuration) -> Energy
+
+// impl Energy
+pub fn from_joules(value: u64) -> Self
+pub fn joules(self) -> (u128, u128)
+pub fn checked_add(self, other: Self) -> Option<Self>
+pub fn checked_sub(self, other: Self) -> Option<Self>
+```
+
+## `moteur_commun::localization`
+
+```rust
+pub const SCHEMA_VERSION: i64
+
+pub enum Error {
+    Syntax(String),
+    Field(String),
+    Version(i64),
+    Placeholder {
+        locale: String,
+        key: String,
+    },
+    DuplicateKey {
+        locale: String,
+        key: String,
+    },
+    MissingReference(String),
+}
+
+pub enum Problem {
+    Missing {
+        locale: String,
+        key: String,
+    },
+    Unknown {
+        locale: String,
+        key: String,
+    },
+    Placeholders {
+        locale: String,
+        key: String,
+    },
+}
+
+pub struct Translations {
+    // private fields
+}
+
+// impl Translations
+pub fn new<'a>(reference: &str, files: impl IntoIterator<Item = &'a str>) -> Result<Self, Error>
+pub fn languages(&self) -> impl Iterator<Item = &str>
+pub fn choose(&self, requested: &str) -> &str
+pub fn text(&self, language: &str, key: &str, arguments: &[(&str, &dyn Display)]) -> String
+pub fn problems(&self) -> Vec<Problem>
+
+pub fn requested_language(
+    arguments: impl IntoIterator<Item = String>,
+    variable: impl Fn(&str) -> Option<String>,
+) -> String
+```
+
+## `sim_core` (internal; its dates and durations are available in `moteur_commun::engine`)
+
+```rust
+pub struct SimTime(pub u64);
+
+pub struct SimDuration(/* private */);
+
+// impl SimDuration
+pub fn from_nanos(value: u64) -> Option<Self>
+pub fn from_secs(value: u64) -> Option<Self>
+pub fn nanos(self) -> u64
+
+// impl SimTime
+pub fn checked_add(self, duration: SimDuration) -> Option<Self>
+
+pub enum Phase {
+    Completion,
+    Command,
+    System,
+    Start,
+}
+
+pub struct Sequence(/* private */);
+
+pub struct Scheduler<T> {
+    // private fields
+}
+
+// impl<T> Scheduler<T>
+pub fn schedule(
+    &mut self,
+    at: SimTime,
+    phase: Phase,
+    priority: u32,
+    id: u64,
+    action: T,
+) -> Option<Sequence>
+pub fn pop_due(&mut self, target: SimTime) -> Option<(SimTime, Sequence, T)>
+```

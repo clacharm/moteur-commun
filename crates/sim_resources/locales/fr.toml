@@ -1,0 +1,14 @@
+# Garder les clés à gauche et les {noms} entre accolades. Traduire le texte à droite.
+schema_version = 1
+locale = "fr"
+
+[messages]
+"resources.refusal.unknown_inventory" = "ce lieu de stockage n’existe pas"
+"resources.refusal.not_stored" = "ce lieu n’accepte pas cette ressource"
+"resources.refusal.already_stored" = "ce lieu accepte déjà cette ressource"
+"resources.refusal.unknown_reservation" = "ce travail est inconnu ou déjà clos"
+"resources.refusal.zero_amount" = "la quantité doit être positive"
+"resources.refusal.same_inventory" = "la source et la destination sont identiques"
+"resources.refusal.not_enough_stock" = "stock insuffisant"
+"resources.refusal.not_enough_room" = "place insuffisante"
+"resources.refusal.overflow" = "quantité trop grande"

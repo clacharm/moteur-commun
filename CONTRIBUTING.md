@@ -43,16 +43,26 @@ The CI runs the same checks and scans the whole history for secrets.
 - **No display.** The engine runs without a window and does not depend on Bevy or on any other interface.
 - **Independent.** Applications know the engine; the engine knows no application. Names, resources, recipes, scenarios and rules of a given world belong to the application.
 - **Generic.** Before adding a feature, read the [rules for applications](docs/architecture-clients.md) and the [specifications](docs/specifications.md). A mechanism belongs here if it stays true in another world.
-- **Documented.** Every public item needs a documentation comment: the build refuses it otherwise. Unsafe code is forbidden.
+- **Documented for users.** People and agents must be able to use the engine without reading its code. Every public item needs a documentation comment, and [USING.md](docs/USING.md) must explain every function of the clock, stocks and content. The tests refuse it otherwise, and they run every example of the guide.
+- **Tested.** Cover the normal case, the limits and the refusals. A fix starts with a test that fails.
+- Unsafe code is forbidden.
+
+After a change to the public API, update the [index](docs/API.md):
+
+```bash
+UPDATE_API=1 cargo test -p moteur_commun --test documentation
+```
 
 ## Translate
 
 You do not need to know Rust to translate the texts.
 
-1. Copy `crates/sim_engine/locales/en.toml` to a file named after your language, such as `de.toml` or `es.toml`.
+The engine has two folders of texts: `crates/sim_engine/locales` and `crates/sim_resources/locales`. In each of them:
+
+1. Copy `en.toml` to a file named after your language, such as `de.toml` or `es.toml`.
 2. Set `locale` to the same code and translate the text on the right. Keep the keys, and keep the names in braces, such as `{count}`; you may move them.
-3. Add the file to the `LOCALES` list in `crates/sim_engine/src/lib.rs`, like the others.
-4. Run `cargo test -p sim_engine`: it names every missing text.
+3. Add the file to the `LOCALES` list in the `src/lib.rs` next to that folder, like the others.
+4. Run `cargo test --workspace`: it names every missing text.
 
 ## Languages and commits
 
