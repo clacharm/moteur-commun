@@ -1,8 +1,15 @@
 # Moteur commun
 
-Bibliothèque Rust déterministe pour deux jeux. Lire les spécifications et les
+Bibliothèque Rust déterministe et générique. Lire les spécifications et les
 contrats dans docs/ avant toute évolution. La simulation reste utilisable sans
-écran. Les contenus des jeux sont externes et les éditeurs partagent la validation.
+écran. Les contenus des applications sont externes et les éditeurs partagent la validation.
+
+## Indépendance du moteur
+
+Les applications connaissent le moteur, le moteur ne connaît aucune application.
+Aucune mention d’un jeu dans le code, les exemples, les tests ou la documentation.
+Seule exception : la section « Projects using this engine » du README.
+Le contrat entre un jeu et le moteur s’écrit dans le dépôt du jeu.
 
 ## Travail et mémoire APMP
 

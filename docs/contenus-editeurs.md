@@ -1,14 +1,14 @@
 # Contenus, scénarios et éditeurs communs
 
-Complément aux [directives des jeux](architecture-jeux.md). Architecture cible
-à valider. Seules sim_core et sim_engine existent à ce stade.
+Complément aux [directives pour les applications](architecture-clients.md). Architecture cible
+à valider. Seules sim_core, sim_engine et sim_localization existent à ce stade.
 
 ## Répartition des sept responsabilités
 
 Le moteur possède les formats, leur interprétation et les opérations d’édition.
-Chaque jeu fournit les types propres à son univers et les paquets de contenu.
+Chaque application fournit les types propres à son univers et les paquets de contenu.
 Un projet indépendant, provisoirement nommé **Éditeurs communs**, assemble le
-registre du jeu choisi et propose trois interfaces. Les flèches indiquent une
+registre de l’application choisie et propose trois interfaces. Les flèches indiquent une
 dépendance vers une bibliothèque. Le graphique décrit des modules logiques.
 
 ```mermaid
@@ -37,15 +37,9 @@ flowchart TD
     sim_engine --> Industrie[Modules industriels]
   end
   sim_content --> Data[(Paquets TOML)]
-  Noel[Objectif Noël] --> sim_scenario
-  Belt[Deep Belt] --> sim_scenario
-  Sub[Jeu sous-marin envisagé] --> sim_scenario
-  Noel --> Factory[Extension atelier]
-  Belt --> Space[Extensions spatiales]
-  Sub --> Ocean[Extensions sous-marines]
-  Factory --> sim_engine
-  Space --> sim_engine
-  Ocean --> sim_engine
+  App[Application cliente] --> sim_scenario
+  App --> Extension[Extensions propres à l’application]
+  Extension --> sim_engine
 ```
 
 | Responsabilité cible | Premier emplacement proposé | Contrat à livrer |
@@ -53,7 +47,7 @@ flowchart TD
 | sim_schema | sim_content::schema | Registre des types, propriétés, contraintes et références. Export des métadonnées. |
 | sim_validation | sim_content::validation | Diagnostics structurés et résolution des références, en appelant les invariants métier des domaines. |
 | sim_content | Bibliothèque sim_content | Lecture et écriture de documents, paquets, dépendances, surcharges, catalogue immuable et clés typées. |
-| sim_localization | sim_content::localization | Catalogues linguistiques, vérification des paramètres et repli par langue. |
+| sim_localization | Bibliothèque sim_localization (livrée) | Catalogues linguistiques, vérification des paramètres et repli par langue. |
 | sim_scenario | Bibliothèque sim_scenario | Transformation d’un scénario validé en état initial complet et reproductible. |
 | sim_rules | sim_scenario::rules | Compilation des déclencheurs et évaluation déterministe sur les observations, avec émission d’intentions. |
 | sim_editor | Bibliothèque sim_editor lors du premier outil | Documents ouverts, propositions de modification, annulation et rétablissement, validation et prévisualisation. |
@@ -134,13 +128,13 @@ Un brouillon peut rester invalide avec diagnostics. Seule une révision validée
 peut démarrer une simulation. La prévisualisation possède son propre état jetable.
 Distinguer historique d’édition et journal de commandes de la partie.
 
-**Adaptateur Bevy commun aux deux jeux et aux éditeurs.** Le placer dans le projet
+**Adaptateur Bevy commun aux applications et aux éditeurs.** Le placer dans le projet
 client, en bibliothèque réutilisable. Un plugin client associe un identifiant
 d’instance stable à une entité de vue temporaire. La sélection retrouve la définition
 et génère l’inspecteur. Un déplacement à la souris affiche un aperçu, puis soumet
 à la session une modification en coordonnées du scénario lors du relâchement.
 Résoudre grille, repère, unités, collisions et zones autorisées avant validation.
-En mode jeu, le même geste produit une commande datée soumise aux permissions.
+En simulation, le même geste produit une commande datée soumise aux permissions.
 Recréer les entités de vue après restauration. Les chemins de modèles et icônes
 restent des références opaques pour le moteur. Seul le client charge les médias.
 
@@ -151,7 +145,7 @@ Comparer le journal et l’état aux mêmes dates. La fermeture de la vue doit l
 le pilote utilisable. La compilation du moteur et du validateur doit rester possible
 sans dépendance graphique, même transitive.
 
-## Première livraison proposée avant le rendu des jeux
+## Première livraison proposée avant le rendu graphique
 
 1. Charger la [découpeuse et son scénario](../examples/content/README.md) et
    détecter les références rompues en CLI. Vérifier la réécriture sans perte de commentaires.
@@ -161,7 +155,7 @@ sans dépendance graphique, même transitive.
    valide et invalide, y compris version inconnue et quantité hors plage.
 4. Mettre en place la scène Bevy avec des volumes simples. Vérifier l’édition de
    position et la sélection croisée entre inspecteur et scène avant les modèles finaux.
-5. Ouvrir les deux catalogues via des registres distincts. Ajouter les formulaires
+5. Ouvrir deux catalogues différents via des registres distincts. Ajouter les formulaires
    pour recettes, technologies, scénarios et campagnes. Brancher le pilote dès que
    les commandes métier existent.
 

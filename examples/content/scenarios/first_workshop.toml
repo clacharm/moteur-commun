@@ -1,12 +1,12 @@
 schema_version = 1
-id = "factory:first_christmas"
-name = "scenario.first_christmas.name"
+id = "factory:first_workshop"
+name = "scenario.first_workshop.name"
 difficulty = "easy"
 seed = 123456
 
 [world]
-start_date = 2030-12-01T08:00:00Z
-deadline = 2030-12-24T18:00:00Z
+start_date = 2030-03-01T08:00:00Z
+deadline = 2030-03-24T18:00:00Z
 
 [economy]
 initial_money = 10000
@@ -21,10 +21,10 @@ definition = "factory:wood_cutter"
 position = [10, 15, 0]
 
 [[agents]]
-definition = "factory:worker_elf"
+definition = "factory:worker"
 count = 12
 
 [[objectives]]
 type = "produce"
-resource = "factory:wooden_train"
+resource = "factory:wooden_crate"
 quantity = 250

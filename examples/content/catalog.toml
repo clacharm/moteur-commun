@@ -12,8 +12,8 @@ id = "factory:sawdust"
 unit = "portion"
 
 [[resources]]
-id = "factory:wooden_train"
+id = "factory:wooden_crate"
 unit = "piece"
 
 [[agents]]
-id = "factory:worker_elf"
+id = "factory:worker"

@@ -41,15 +41,25 @@ The CI runs the same checks and scans the whole history for secrets.
 
 - **Deterministic.** The same inputs give the same events in the same order. Use fixed-size integers, checked arithmetic and ordered collections. Never depend on the system clock or on hash order.
 - **No display.** The engine runs without a window and does not depend on Bevy or on any other interface.
-- **No game content.** Games depend on the engine, never the reverse. Resources, recipes and scenarios belong to the games.
-- **Useful to both games.** Before adding a feature, read the [contracts with the games](docs/architecture-jeux.md) and the [specifications](docs/specifications.md).
+- **Independent.** Applications know the engine; the engine knows no application. Names, resources, recipes, scenarios and rules of a given world belong to the application.
+- **Generic.** Before adding a feature, read the [rules for applications](docs/architecture-clients.md) and the [specifications](docs/specifications.md). A mechanism belongs here if it stays true in another world.
 - **Documented.** Every public item needs a documentation comment: the build refuses it otherwise. Unsafe code is forbidden.
+
+## Translate
+
+You do not need to know Rust to translate the texts.
+
+1. Copy `crates/sim_engine/locales/en.toml` to a file named after your language, such as `de.toml` or `es.toml`.
+2. Set `locale` to the same code and translate the text on the right. Keep the keys, and keep the names in braces, such as `{count}`; you may move them.
+3. Add the file to the `LOCALES` list in `crates/sim_engine/src/lib.rs`, like the others.
+4. Run `cargo test -p sim_engine`: it names every missing text.
 
 ## Languages and commits
 
 - Code and commits in English.
 - README, changelog and this guide in English.
-- User interface, code documentation and design documents in French. If you do not write French, say so in the pull request.
+- Texts shown to users go in the language files, in English and French.
+- Code documentation and design documents in French. If you do not write French, say so in the pull request.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/): `feat: …`, `fix: …`, `docs: …`.
 
 ## Security

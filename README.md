@@ -2,16 +2,17 @@
 
 [![CI](https://github.com/clacharm/moteur-commun/actions/workflows/ci.yml/badge.svg)](https://github.com/clacharm/moteur-commun/actions/workflows/ci.yml)
 
-A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. *Moteur commun* is French for "shared engine": it is built for two games, [Deep Belt](https://github.com/clacharm/deep-belt) and [Objectif Noël](https://github.com/clacharm/objectif-noel).
+A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. *Moteur commun* is French for "shared engine".
 
 **Status: early prototype, phase 1 of 6.** The engine has a clock, an agenda and periodic systems. Resources, industry, saved games and the command-line program are specified but not written yet. The API will change.
 
 ## What works today
 
-The workspace holds two libraries with no external dependency:
+The workspace holds three libraries:
 
 - [`sim_core`](crates/sim_core/src/lib.rs): simulated dates, strictly positive durations and the ordered agenda.
 - [`sim_engine`](crates/sim_engine/src/lib.rs): drives time and exposes commands, queries and events.
+- [`sim_localization`](crates/sim_localization/src/lib.rs): translated texts, one TOML file per language. It is the only one with an external dependency, `toml`.
 
 You can register periodic systems, enable or suspend them with dated commands, pause, step, resume, and run at any rational speed.
 
@@ -48,6 +49,20 @@ The [integration tests](crates/sim_engine/tests/timeline.rs) show the other feat
 - `run_until` goes straight to an absolute date, included. While paused, only `step` moves time, by one reference step.
 - `drive` takes the real time elapsed since the host's last call, without any paused time. Fractions of a nanosecond are carried over: at speed 1/3, three 1 ns intervals advance the simulation by exactly 1 ns. Changing the speed ratio resets that remainder.
 
+## Translations
+
+Each language is one TOML file: keys on the left, text on the right, values in braces.
+
+```toml
+schema_version = 1
+locale = "de"
+
+[messages]
+"engine.error.unknown_system" = "unbekanntes System"
+```
+
+The engine ships its own texts in [English and French](crates/sim_engine/locales). An application adds its files to them. A request such as `de_AT.UTF-8` uses `de-AT`, then `de`, then the reference language. `problems()` lists missing texts, unknown keys and wrong placeholders, so a test can refuse an incomplete translation. Plural rules and number formats are not handled yet. To add a language, see [how to translate](CONTRIBUTING.md#translate).
+
 ## Design choices
 
 - **Ordered agenda.** A `BTreeMap` keeps events sorted, which will help saved games, and the payload needs neither `Ord` nor `Clone`. Insertion and removal cost O(log n).
@@ -63,19 +78,26 @@ The [integration tests](crates/sim_engine/tests/timeline.rs) show the other feat
 | 3 | Recipes and machines | Planned |
 | 4 | Saved games | Planned |
 | 5 | Scenarios, command-line program, measurements | Planned |
-| 6 | Logistics, economy, agents, energy and heat, as the games need them | Planned |
+| 6 | Logistics, economy, agents, energy and heat, as applications need them | Planned |
 
 ## Documentation
 
 The design documents are in French:
 
 - [Specifications and roadmap](docs/specifications.md)
-- [Contracts with the two games](docs/architecture-jeux.md)
+- [Rules for applications](docs/architecture-clients.md)
 - [Content and editors](docs/contenus-editeurs.md)
 - [Example content in TOML](examples/content/README.md) (an illustration: the engine does not load it yet)
 - [Quality requirements](docs/exigences.md)
 
 See also the [changelog](CHANGELOG.md) and [how to contribute](CONTRIBUTING.md).
+
+## Projects using this engine
+
+- [Deep Belt](https://github.com/clacharm/deep-belt): prospecting, mining and trading in space.
+- [Objectif Noël](https://github.com/clacharm/objectif-noel): industrial management at the North Pole.
+
+Both are early prototypes that have only started to adopt the engine.
 
 ## License
 
