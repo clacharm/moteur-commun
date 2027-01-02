@@ -226,6 +226,54 @@ recharge = { battery = "workshop:pack", power_w = 20 }
 }
 
 #[test]
+fn maintenance_is_shown() {
+    let folder = Folder::new("maintenance");
+    let care = r#"maintenance = { limit = 1, recipe = "workshop:make_product", from = "workshop:yard", to = "workshop:shelf" }
+[[commands]]
+at_seconds = 15
+maintain = "workshop:saw"
+"#;
+    let scenario = folder.write("s.toml", &(read(SCENARIO) + care));
+    for (until, lines) in [
+        (
+            "12",
+            [
+                "10 s, workshop:saw : bloquée, usée, en attente d’un entretien",
+                "  workshop:saw : 1 cycles sur 1 avant entretien",
+            ],
+        ),
+        (
+            "20",
+            [
+                "15 s, workshop:saw : entretien commencé",
+                "  workshop:saw : entretien en cours, fin à 25 s",
+            ],
+        ),
+        (
+            "26",
+            [
+                "25 s, workshop:saw : entretien terminé",
+                "  workshop:saw : 0 cycles sur 1 avant entretien",
+            ],
+        ),
+    ] {
+        let (success, output, errors) = run(&[
+            "run",
+            &scenario,
+            "--content",
+            CONTENT,
+            "--until",
+            until,
+            "--events",
+        ]);
+        assert!(success, "{errors}");
+        for line in lines {
+            assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+        }
+    }
+}
+
+#[test]
 fn a_shared_space_is_shown() {
     let folder = Folder::new("space");
     let text = read(SCENARIO)

@@ -304,6 +304,7 @@ Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec u
 commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dans les formats précédents.
 
 Le format 5 ajoute la commande de plusieurs transferts. Le format 6 ajoute les batteries.
+Le format 7 ajoute l’usure et l’entretien.
 
 **Décision du 2 janvier 2027, batteries.** Une batterie alimente une machine ou un groupe, à part de
 l’alimentation commune. Un cycle réserve toute son énergie au départ : il ne s’arrête jamais en route.
@@ -311,6 +312,11 @@ Entre deux changements de débit, la charge suit une droite coupée à la capaci
 date, et la date où elle suffira au prochain cycle aussi, sans pas de temps ni cumul d’arrondis. La recharge
 n’est pas prise sur la puissance commune : le partage d’une source entre machines et batteries attend un
 besoin réel. sim_energy reste à extraire à ce moment-là.
+
+**Décision du 2 janvier 2027, usure.** L’usure compte les cycles terminés, un entier exact et rejouable. À la
+limite, la machine finit son cycle puis attend un entretien demandé par une commande datée. L’entretien est
+une recette ordinaire faite par la machine : il passe par les mêmes contrôles de stock, de place et
+d’énergie. Ni hasard ni usure au temps de marche tant qu’aucune application ne les demande.
 
 **Décision du 1er janvier 2027, journal.** Un enregistreur enveloppe le moteur et n’expose que les demandes
 qu’il sait noter : un changement direct des stocks ne peut pas échapper au journal. Les demandes refusées y

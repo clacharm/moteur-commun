@@ -24,6 +24,7 @@ pub enum Command {
         cycles: Option<u64>,
     },
     SetRecharge(BatteryId, Power),
+    Maintain(MachineId),
     Transfer(Line, InventoryId),
     TransferAll(Vec<(Line, InventoryId)>),
 }
@@ -38,6 +39,8 @@ pub enum Event {
     Due(AppointmentId),
     Started(MachineId),
     Finished(MachineId),
+    MaintenanceStarted(MachineId),
+    MaintenanceFinished(MachineId),
     Blocked(MachineId, Blocked),
     MachineChanged(MachineId, bool),
     PriorityChanged(MachineId, u32),
@@ -57,6 +60,8 @@ pub enum Error {
     UnknownSystem,
     UnknownMachine,
     UnknownBattery,
+    NoMaintenance,
+    MaintenanceRunning,
     TimeOverflow,
     SequenceExhausted,
     Running,
@@ -88,6 +93,8 @@ pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId
 pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> Result<(), Error>
 pub fn set_priority(&mut self, id: MachineId, priority: u32) -> Result<(), Error>
 pub fn set_keep_inputs(&mut self, id: MachineId, keep: bool) -> Result<(), Error>
+pub fn set_maintenance(&mut self, id: MachineId, maintenance: Option<Maintenance>) -> Result<(), Error>
+pub fn wear(&self, id: MachineId) -> Option<Wear>
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
 pub fn set_recharge(&mut self, id: BatteryId, power: Power) -> Result<(), Error>
@@ -219,6 +226,20 @@ pub struct Recipe {
     pub power: Power,
 }
 
+pub struct Maintenance {
+    pub limit: NonZeroU64,
+    pub wear: u64,
+    pub recipe: Recipe,
+    pub repair: Option<Recipe>,
+    pub from: InventoryId,
+    pub to: InventoryId,
+}
+
+pub struct Wear {
+    pub cycles: u64,
+    pub limit: NonZeroU64,
+}
+
 pub struct MachineId(/* private */);
 
 // impl MachineId
@@ -227,6 +248,10 @@ pub fn number(self) -> u64
 pub enum Status {
     Ready,
     Running {
+        since: SimTime,
+        until: SimTime,
+    },
+    Maintenance {
         since: SimTime,
         until: SimTime,
     },
@@ -249,6 +274,7 @@ pub enum Blocked {
         needed: Energy,
         free: Energy,
     },
+    Worn,
     Overflow,
 }
 
@@ -257,6 +283,9 @@ pub fn key(&self) -> &'static str
 
 pub enum Change {
     Started(MachineId),
+    Finished(MachineId),
+    MaintenanceStarted(MachineId),
+    MaintenanceFinished(MachineId),
     Blocked(MachineId, Blocked),
 }
 
@@ -266,6 +295,9 @@ pub struct Factory {
 
 // impl Factory
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
+pub fn set_maintenance(&mut self, id: MachineId, maintenance: Option<Maintenance>) -> Option<bool>
+pub fn maintain(&mut self, id: MachineId) -> Option<bool>
+pub fn wear(&self, id: MachineId) -> Option<Wear>
 pub fn add_battery(&mut self, now: SimTime, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> bool
 pub fn set_recharge(&mut self, now: SimTime, id: BatteryId, power: Power) -> Option<bool>
@@ -283,7 +315,7 @@ pub fn agrees_with(&self, now: SimTime, stores: &Stores) -> bool
 pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
 pub fn next_recharge(&self) -> Option<SimTime>
 pub fn next_finish(&self) -> Option<SimTime>
-pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<MachineId>
+pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
 pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
 
 pub struct BatteryId(/* private */);

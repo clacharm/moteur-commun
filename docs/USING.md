@@ -26,6 +26,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Store things, reserve them, move them | `resources::Stores`, or `Engine::stores_mut` |
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
 | Run machines on a battery | `industry::Battery` and `Engine::set_battery` |
+| Wear machines out and maintain them | `industry::Maintenance` and `Engine::set_maintenance` |
 | Save a game and load it again | `persistence::{save, load, write_file}` |
 | Record a game and replay it | `replay::{Recorder, Journal}` |
 | Describe resources and recipes in files | `content::Catalog` |
@@ -33,7 +34,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Compute with mass, power or energy | `units::{Mass, Power, Energy}` |
 | Show texts in several languages | `localization::Translations` |
 
-**Not available yet:** dates and objectives in scenarios, transport, money, agents, heat, wear of machines, net requirements of an order. Do not look for them in the code, and do not assume they exist. The roadmap is in the README.
+**Not available yet:** dates and objectives in scenarios, transport, money, agents, heat, net requirements of an order. Do not look for them in the code, and do not assume they exist. The roadmap is in the README.
 
 ## Rules to know
 
@@ -367,6 +368,65 @@ assert_eq!(started, Some(SimTime(50 * SECOND)));
 - Machines that share a battery start by priority, as usual, but nothing is kept for a machine that waits: small cycles may keep a larger one waiting. Give each robot its own battery to avoid this.
 - `set_battery` applies to the next cycles. A cycle in progress keeps its source.
 
+### Wear and maintenance
+
+A machine can wear out: one unit for each finished cycle. At the limit it stops, and waits for a maintenance. There is no random failure: the same game gives the same dates.
+
+```rust
+use std::num::NonZeroU64;
+use simwright::engine::{Command, Engine, Event, SimDuration, SimTime};
+use simwright::industry::{Blocked, Maintenance, Recipe};
+use simwright::resources::ResourceId;
+use simwright::units::Power;
+
+const SECOND: u64 = 1_000_000_000;
+let (ore, part) = (ResourceId(1), ResourceId(2));
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let hold = engine.stores_mut().add_inventory().unwrap();
+engine.stores_mut().open(hold, ore, 100, 0).unwrap();
+engine.stores_mut().open(hold, part, 100, 2).unwrap();
+let dig = Recipe {
+    inputs: vec![],
+    outputs: vec![(ore, 1)],
+    duration: SimDuration::from_secs(10).unwrap(),
+    power: Power::default(),
+};
+let repair = Recipe {
+    inputs: vec![(part, 2)],
+    outputs: vec![], // or what is left of the old parts
+    duration: SimDuration::from_secs(30).unwrap(),
+    power: Power::default(),
+};
+let drill = engine.add_machine(dig, hold, hold);
+engine.set_maintenance(drill, Some(Maintenance {
+    limit: NonZeroU64::new(3).unwrap(),
+    wear: 0, // a new machine
+    recipe: repair,
+    repair: None, // or a longer recipe, used when the machine is already worn out
+    from: hold,
+    to: hold,
+})).unwrap();
+
+engine.submit(SimTime(40 * SECOND), Command::Maintain(drill)).unwrap();
+let mut log = Vec::new();
+engine.run_until(SimTime(70 * SECOND), |at, event| log.push((at.0 / SECOND, event))).unwrap();
+assert!(log.contains(&(30, Event::Blocked(drill, Blocked::Worn)))); // three cycles are done
+assert!(log.contains(&(40, Event::MaintenanceStarted(drill))));
+assert!(log.contains(&(70, Event::MaintenanceFinished(drill))));
+assert!(log.contains(&(70, Event::Started(drill))));
+assert_eq!(engine.wear(drill).unwrap().cycles, 0);
+```
+
+- A worn machine finishes its cycle and keeps its products. It then gives `Event::Blocked` with `Blocked::Worn`, once.
+- `Command::Maintain` is a request: the maintenance starts after the cycle in progress, as soon as the parts, the room and the energy are there. If something is missing, the machine is blocked with the usual cause, and starts by itself later. A request made twice counts once.
+- You may ask before the limit. The wear goes back to zero in the same way.
+- With `repair`, a maintenance that starts once the limit is reached uses this other recipe: longer, or with more parts. The choice is made when the maintenance starts, so a request made during the last cycle before the limit is a repair.
+- A stopped machine, or one whose cycles are finished, can be maintained. It does not start working again.
+- During a maintenance, the status is `Status::Maintenance`. It uses the same supply as the machine, common or battery, and does not count in `set_cycles`.
+- The recipe of a maintenance may come from a catalogue, like any other. It needs at least one input or one output.
+- `wear` gives the cycles since the last maintenance and the limit, `None` for a machine that does not wear out. `set_maintenance` starts again from the `wear` you give, and is refused during a maintenance.
+- To repair without waiting for a player, react to `Blocked::Worn`, or plan the command in advance.
+
 ## Describe the start in a file
 
 A scenario lists the stocks, the machines and the dated commands of a start. It uses the keys of a catalogue. Loading it gives an engine at date 0.
@@ -421,10 +481,11 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }` or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }` or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
 - A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). A machine uses it with `battery = "<battery>"`.
+- A machine wears out with `maintenance = { limit, wear, recipe, repair, from, to }`. `repair` is optional, `wear` is 0 and `to` is the same inventory as `from` by default.
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.

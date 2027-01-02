@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sim_content::Catalog;
 use sim_engine::{AppointmentId, Command, Engine, Error, Event, SimDuration, SimTime, SystemId};
-use sim_industry::{Battery, BatteryId, MachineId};
+use sim_industry::{Battery, BatteryId, MachineId, Maintenance};
 use sim_localization::Translations;
 use sim_persistence::Error as FileError;
 use sim_replay::{Answer, Divergence, Journal, LOCALES, Recorder};
@@ -73,6 +73,15 @@ fn world() -> World {
         recharge: Power::default(),
     });
     engine.set_battery(machines[1], Some(battery)).unwrap();
+    let maintenance = Maintenance {
+        limit: std::num::NonZeroU64::new(3).unwrap(),
+        wear: 0,
+        recipe: catalog.recipe("space:roll").unwrap().clone(),
+        repair: None,
+        from: dock,
+        to: dock,
+    };
+    engine.set_maintenance(machines[0], Some(maintenance)).unwrap();
     engine
         .register(SystemId(3), SimDuration::from_secs(20).unwrap())
         .unwrap();
@@ -125,7 +134,7 @@ fn play(world: &mut World, seed: u64, mut between: impl FnMut(&mut Recorder)) ->
                 Line::new(world.dock, world.ore, draw(8)),
                 Line::new(world.hold, world.plate, draw(4)),
             );
-            let command = match draw(11) {
+            let command = match draw(12) {
                 0 => Command::SetMachine(machine, draw(3) > 0),
                 1 => Command::SetPriority(machine, draw(3) as u32),
                 2 => Command::SetKeepInputs(machine, draw(2) == 0),
@@ -145,6 +154,7 @@ fn play(world: &mut World, seed: u64, mut between: impl FnMut(&mut Recorder)) ->
                     world.recorder.cancel(id);
                     continue;
                 }
+                10 => Command::Maintain(machine),
                 9 => Command::SetRecharge(world.battery, Power::from_milliwatts(draw(900_000))),
                 _ => Command::Transfer(Line::new(world.dock, world.plate, draw(3)), world.hold),
             };

@@ -6,6 +6,7 @@
 mod battery;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use battery::Cell;
 pub use battery::{Battery, BatteryId, BatteryState};
@@ -33,6 +34,33 @@ pub struct Recipe {
     pub power: Power,
 }
 
+/// Entretien d'une machine, qui s'use d'une unité par cycle terminé.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Maintenance {
+    /// Usure qui empêche tout nouveau cycle avant un entretien.
+    pub limit: NonZeroU64,
+    /// Usure au départ, nulle pour une machine neuve.
+    pub wear: u64,
+    /// Pièces consommées, restes éventuels, durée et puissance d'un entretien.
+    pub recipe: Recipe,
+    /// Remplace `recipe` quand la machine est déjà usée au début de l'entretien, par
+    /// exemple pour une réparation plus longue. `None` : pas de différence.
+    pub repair: Option<Recipe>,
+    /// Lieu où prendre les pièces.
+    pub from: InventoryId,
+    /// Lieu où ranger les restes.
+    pub to: InventoryId,
+}
+
+/// Usure d'une machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wear {
+    /// Cycles terminés depuis le dernier entretien.
+    pub cycles: u64,
+    /// Usure qui empêche tout nouveau cycle.
+    pub limit: NonZeroU64,
+}
+
 /// Machine. Un identifiant n'est jamais réutilisé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MachineId(u64);
@@ -56,7 +84,14 @@ pub enum Status {
         /// Date de fin.
         until: SimTime,
     },
-    /// Le prochain cycle ne peut pas commencer.
+    /// Entretien en cours.
+    Maintenance {
+        /// Date de début.
+        since: SimTime,
+        /// Date de fin.
+        until: SimTime,
+    },
+    /// Le prochain cycle, ou l'entretien demandé, ne peut pas commencer.
     Blocked(Blocked),
     /// Tous les cycles demandés sont faits.
     Done,
@@ -64,7 +99,7 @@ pub enum Status {
     Stopped,
 }
 
-/// Cause d'arrêt. Le premier manque est signalé : stock, place, puissance, énergie.
+/// Cause d'arrêt. Le premier manque est signalé : entretien, stock, place, puissance, énergie.
 /// Une machine sur batterie dépend de sa batterie, pas de la puissance ni de l'énergie communes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Blocked {
@@ -91,6 +126,8 @@ pub enum Blocked {
         /// Énergie disponible dans la batterie lors du dernier examen.
         free: Energy,
     },
+    /// La machine est usée : elle attend la demande d'un entretien.
+    Worn,
     /// La fin du cycle dépasserait les limites du calcul.
     Overflow,
 }
@@ -103,6 +140,7 @@ impl Blocked {
             Self::Power { .. } => "industry.blocked.power",
             Self::Energy { .. } => "industry.blocked.energy",
             Self::Battery { .. } => "industry.blocked.battery",
+            Self::Worn => "industry.blocked.worn",
             Self::Overflow => "industry.blocked.overflow",
         }
     }
@@ -113,15 +151,94 @@ impl Blocked {
 pub enum Change {
     /// Un cycle a commencé.
     Started(MachineId),
+    /// Un cycle est terminé.
+    Finished(MachineId),
+    /// Un entretien a commencé.
+    MaintenanceStarted(MachineId),
+    /// Un entretien est terminé : la machine est comme neuve.
+    MaintenanceFinished(MachineId),
     /// La machine ne peut pas commencer. Signalé une fois par cause.
     Blocked(MachineId, Blocked),
 }
 
+/// Recette et lieux où elle se fait.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Machine {
+struct Work {
     recipe: Recipe,
     inputs: Vec<Line>,
     outputs: Vec<Line>,
+}
+
+impl Work {
+    fn new(recipe: Recipe, from: InventoryId, to: InventoryId) -> Self {
+        let lines = |place, amounts: &[(ResourceId, u64)]| {
+            amounts
+                .iter()
+                .map(|&(resource, amount)| Line::new(place, resource, amount))
+                .collect()
+        };
+        Self {
+            inputs: lines(from, &recipe.inputs),
+            outputs: lines(to, &recipe.outputs),
+            recipe,
+        }
+    }
+
+    fn restore(duration: SimDuration, power: Power, inputs: Vec<Line>, outputs: Vec<Line>) -> Self {
+        let amounts = |lines: &[Line]| lines.iter().map(|line| (line.resource, line.amount)).collect();
+        let recipe = Recipe {
+            inputs: amounts(&inputs),
+            outputs: amounts(&outputs),
+            duration,
+            power,
+        };
+        Self {
+            recipe,
+            inputs,
+            outputs,
+        }
+    }
+
+    fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        for line in self.inputs.iter_mut().chain(&mut self.outputs) {
+            visit(&mut line.resource);
+        }
+        let recipe = &mut self.recipe;
+        for (resource, _) in recipe.inputs.iter_mut().chain(&mut recipe.outputs) {
+            visit(resource);
+        }
+    }
+}
+
+/// Suivi de l'usure et de l'entretien d'une machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Care {
+    limit: NonZeroU64,
+    wear: u64,
+    /// Un entretien est demandé et n'a pas commencé.
+    requested: bool,
+    service: Work,
+    repair: Option<Work>,
+}
+
+impl Care {
+    fn is_worn(&self) -> bool {
+        self.wear >= self.limit.get()
+    }
+
+    /// L'usure ne change pas pendant un entretien : ce choix reste le même jusqu'à sa fin.
+    fn work(&self) -> &Work {
+        match &self.repair {
+            Some(repair) if self.is_worn() => repair,
+            _ => &self.service,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Machine {
+    work: Work,
+    care: Option<Care>,
     enabled: bool,
     /// Rang de départ, le plus petit d'abord.
     priority: u32,
@@ -137,15 +254,35 @@ struct Machine {
 
 impl Machine {
     fn is_waiting(&self) -> bool {
-        self.job.is_none() && self.enabled && self.remaining != Some(0)
+        // Une machine usée, une fois signalée, n'attend plus que la demande d'entretien.
+        let productive = self.enabled && self.remaining != Some(0) && self.blocked != Some(Blocked::Worn);
+        self.job.is_none() && (productive || self.is_requested())
+    }
+
+    /// Un entretien demandé passe avant le prochain cycle.
+    fn is_requested(&self) -> bool {
+        self.care.as_ref().is_some_and(|care| care.requested)
+    }
+
+    fn is_worn(&self) -> bool {
+        self.care.as_ref().is_some_and(Care::is_worn)
+    }
+
+    /// Le cycle de production, ou l'entretien.
+    fn work(&self, maintenance: bool) -> &Work {
+        match &self.care {
+            Some(care) if maintenance => care.work(),
+            _ => &self.work,
+        }
     }
 
     /// Met de côté les entrées libres que le prochain cycle consommera. Ce qu'il
     /// rend au même lieu, comme un outil, reste disponible : le garder pourrait
     /// empêcher de fabriquer ce que la machine attend.
     fn keep(&self, stores: &Stores, kept: &mut Kept) {
-        let returned = group(&self.outputs);
-        for (slot, needed) in group(&self.inputs) {
+        let work = self.work(self.is_requested());
+        let returned = group(&work.outputs);
+        for (slot, needed) in group(&work.inputs) {
             let consumed = needed.saturating_sub(returned.get(&slot).copied().unwrap_or(0));
             let free = free_beyond(slot, stores, kept);
             if consumed.min(free) > 0 {
@@ -197,6 +334,7 @@ struct Job {
     reservation: ReservationId,
     /// Source de ce cycle, même si la machine en a changé depuis.
     battery: Option<BatteryId>,
+    maintenance: bool,
 }
 
 /// Forme enregistrée. L'ordre des machines donne leurs identifiants. Puissance
@@ -245,6 +383,45 @@ struct MachineImage {
     outputs: Vec<Line>,
     job: Option<JobImage>,
     blocked: Option<Blocked>,
+    // Absent des sauvegardes de version 1 à 6.
+    #[serde(default)]
+    maintenance: Option<CareImage>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CareImage {
+    limit: NonZeroU64,
+    wear: u64,
+    requested: bool,
+    service: WorkImage,
+    repair: Option<WorkImage>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkImage {
+    duration: SimDuration,
+    power: Power,
+    inputs: Vec<Line>,
+    outputs: Vec<Line>,
+}
+
+impl From<Work> for WorkImage {
+    fn from(work: Work) -> Self {
+        Self {
+            duration: work.recipe.duration,
+            power: work.recipe.power,
+            inputs: work.inputs,
+            outputs: work.outputs,
+        }
+    }
+}
+
+impl From<WorkImage> for Work {
+    fn from(image: WorkImage) -> Self {
+        Self::restore(image.duration, image.power, image.inputs, image.outputs)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -254,6 +431,9 @@ struct JobImage {
     reservation: ReservationId,
     #[serde(default)]
     battery: Option<BatteryId>,
+    // Absent des sauvegardes de version 1 à 6.
+    #[serde(default)]
+    maintenance: bool,
 }
 
 impl From<Factory> for FactoryImage {
@@ -277,21 +457,29 @@ impl From<Factory> for FactoryImage {
                 .machines
                 .into_values()
                 .map(|machine| MachineImage {
-                    duration: machine.recipe.duration,
-                    power: machine.recipe.power,
+                    duration: machine.work.recipe.duration,
+                    power: machine.work.recipe.power,
                     enabled: machine.enabled,
                     priority: machine.priority,
                     keep_inputs: machine.keep_inputs,
                     battery: machine.battery,
                     remaining: machine.remaining,
-                    inputs: machine.inputs,
-                    outputs: machine.outputs,
+                    inputs: machine.work.inputs,
+                    outputs: machine.work.outputs,
                     job: machine.job.map(|job| JobImage {
                         since: job.since,
                         reservation: job.reservation,
                         battery: job.battery,
+                        maintenance: job.maintenance,
                     }),
                     blocked: machine.blocked,
+                    maintenance: machine.care.map(|care| CareImage {
+                        limit: care.limit,
+                        wear: care.wear,
+                        requested: care.requested,
+                        service: care.service.into(),
+                        repair: care.repair.map(WorkImage::from),
+                    }),
                 })
                 .collect(),
         }
@@ -336,20 +524,34 @@ impl TryFrom<FactoryImage> for Factory {
             {
                 return Err(UNKNOWN);
             }
-            let amounts = |lines: &[Line]| lines.iter().map(|line| (line.resource, line.amount)).collect();
-            let recipe = Recipe {
-                inputs: amounts(&saved.inputs),
-                outputs: amounts(&saved.outputs),
-                duration: saved.duration,
-                power: saved.power,
+            let mut machine = Machine {
+                work: Work::restore(saved.duration, saved.power, saved.inputs, saved.outputs),
+                care: saved.maintenance.map(|care| Care {
+                    limit: care.limit,
+                    wear: care.wear,
+                    requested: care.requested,
+                    service: care.service.into(),
+                    repair: care.repair.map(Work::from),
+                }),
+                enabled: saved.enabled,
+                priority: saved.priority,
+                keep_inputs: saved.keep_inputs,
+                battery: saved.battery,
+                remaining: saved.remaining,
+                job: None,
+                blocked: saved.blocked,
             };
-            let mut job = None;
             if let Some(JobImage {
                 since,
                 reservation,
                 battery,
+                maintenance,
             }) = saved.job
             {
+                if maintenance && machine.care.is_none() {
+                    return Err("a machine without maintenance is being maintained");
+                }
+                let recipe = &machine.work(maintenance).recipe;
                 let until = since.checked_add(recipe.duration).ok_or(TOO_LARGE)?;
                 if let Some(battery) = battery {
                     let cell = factory.cell_mut(battery).ok_or(UNKNOWN)?;
@@ -372,28 +574,15 @@ impl TryFrom<FactoryImage> for Factory {
                         .ok_or(TOO_LARGE)?;
                 }
                 factory.finishes.insert((until, id));
-                job = Some(Job {
+                machine.job = Some(Job {
                     since,
                     until,
                     reservation,
                     battery,
+                    maintenance,
                 });
             }
-            factory.machines.insert(
-                id,
-                Machine {
-                    recipe,
-                    inputs: saved.inputs,
-                    outputs: saved.outputs,
-                    enabled: saved.enabled,
-                    priority: saved.priority,
-                    keep_inputs: saved.keep_inputs,
-                    battery: saved.battery,
-                    remaining: saved.remaining,
-                    job,
-                    blocked: saved.blocked,
-                },
-            );
+            factory.machines.insert(id, machine);
             factory.update_waiting(id);
         }
         Ok(factory)
@@ -425,22 +614,14 @@ impl Factory {
     /// Ajoute une machine en service, qui prend ses entrées et range ses sorties
     /// dans les lieux indiqués.
     pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId {
-        let lines = |place, amounts: &[(ResourceId, u64)]| {
-            amounts
-                .iter()
-                .map(|&(resource, amount)| Line::new(place, resource, amount))
-                .collect()
-        };
         // Un identifiant par machine en mémoire : 64 bits suffisent toujours.
         let id = MachineId(self.machines.len() as u64);
-        let (inputs, outputs) = (lines(from, &recipe.inputs), lines(to, &recipe.outputs));
         self.waiting.insert((0, id));
         self.machines.insert(
             id,
             Machine {
-                recipe,
-                inputs,
-                outputs,
+                work: Work::new(recipe, from, to),
+                care: None,
                 enabled: true,
                 priority: 0,
                 keep_inputs: false,
@@ -451,6 +632,54 @@ impl Factory {
             },
         );
         id
+    }
+
+    /// Fixe l'entretien d'une machine, ou l'usure sans limite avec `None`. Une
+    /// demande d'entretien en attente est oubliée. Renvoie `None` si la machine est
+    /// inconnue, et `false`, sans rien changer, pendant un entretien.
+    pub fn set_maintenance(&mut self, id: MachineId, maintenance: Option<Maintenance>) -> Option<bool> {
+        let machine = self.machines.get_mut(&id)?;
+        if machine.job.is_some_and(|job| job.maintenance) {
+            return Some(false);
+        }
+        machine.care = maintenance.map(|maintenance| Care {
+            limit: maintenance.limit,
+            wear: maintenance.wear,
+            requested: false,
+            service: Work::new(maintenance.recipe, maintenance.from, maintenance.to),
+            repair: maintenance
+                .repair
+                .map(|repair| Work::new(repair, maintenance.from, maintenance.to)),
+        });
+        machine.blocked = None;
+        self.update_waiting(id);
+        Some(true)
+    }
+
+    /// Demande un entretien. Il commence après le cycle en cours, dès que les pièces
+    /// sont là, même si la machine est arrêtée. Sans effet si un entretien est déjà
+    /// demandé ou en cours. Renvoie `None` si la machine est inconnue ou sans
+    /// entretien, sinon indique si la demande est nouvelle.
+    pub fn maintain(&mut self, id: MachineId) -> Option<bool> {
+        let machine = self.machines.get_mut(&id)?;
+        let running = machine.job.is_some_and(|job| job.maintenance);
+        let care = machine.care.as_mut()?;
+        let new = !running && !care.requested;
+        if new {
+            care.requested = true;
+            machine.blocked = None;
+            self.update_waiting(id);
+        }
+        Some(new)
+    }
+
+    /// Lit l'usure d'une machine. `None` : machine inconnue ou sans entretien.
+    pub fn wear(&self, id: MachineId) -> Option<Wear> {
+        let care = self.machines.get(&id)?.care.as_ref()?;
+        Some(Wear {
+            cycles: care.wear,
+            limit: care.limit,
+        })
     }
 
     /// Ajoute une batterie.
@@ -571,12 +800,17 @@ impl Factory {
     /// Lit l'état d'une machine.
     pub fn status(&self, id: MachineId) -> Option<Status> {
         let machine = self.machines.get(&id)?;
-        Some(match (machine.job, machine.enabled, machine.blocked) {
-            (Some(Job { since, until, .. }), ..) => Status::Running { since, until },
-            (None, false, _) => Status::Stopped,
-            _ if machine.remaining == Some(0) => Status::Done,
-            (None, true, Some(blocked)) => Status::Blocked(blocked),
-            (None, true, None) => Status::Ready,
+        let requested = machine.is_requested();
+        Some(match (machine.job, machine.blocked) {
+            (Some(job), _) if job.maintenance => Status::Maintenance {
+                since: job.since,
+                until: job.until,
+            },
+            (Some(Job { since, until, .. }), _) => Status::Running { since, until },
+            _ if !machine.enabled && !requested => Status::Stopped,
+            _ if machine.remaining == Some(0) && !requested => Status::Done,
+            (None, Some(blocked)) => Status::Blocked(blocked),
+            (None, None) => Status::Ready,
         })
     }
 
@@ -593,7 +827,8 @@ impl Factory {
             .filter_map(|machine| {
                 let job = machine.job.filter(|job| job.battery.is_none())?;
                 let elapsed = now.0.checked_sub(job.since.0)?;
-                Some(machine.recipe.power.during(SimDuration::from_nanos(elapsed)?))
+                let recipe = &machine.work(job.maintenance).recipe;
+                Some(recipe.power.during(SimDuration::from_nanos(elapsed)?))
             })
             .try_fold(self.energy_done, Energy::checked_add)
             // Toujours inférieur à l'énergie engagée, qui est vérifiée au départ.
@@ -609,10 +844,11 @@ impl Factory {
         batteries
             && self.machines.values().all(|machine| {
                 machine.job.is_none_or(|job| {
+                    let work = machine.work(job.maintenance);
                     job.since <= now
                         && now < job.until
                         && seen.insert(job.reservation)
-                        && stores.holds(job.reservation, &machine.inputs, &machine.outputs)
+                        && stores.holds(job.reservation, &work.inputs, &work.outputs)
                 })
             })
     }
@@ -620,12 +856,14 @@ impl Factory {
     /// Présente chaque ressource citée, pour la lire ou la renuméroter.
     pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         for machine in self.machines.values_mut() {
-            for line in machine.inputs.iter_mut().chain(&mut machine.outputs) {
-                visit(&mut line.resource);
-            }
-            let recipe = &mut machine.recipe;
-            for (resource, _) in recipe.inputs.iter_mut().chain(&mut recipe.outputs) {
-                visit(resource);
+            machine.work.visit_resources(visit);
+            if let Some(care) = &mut machine.care {
+                for work in [Some(&mut care.service), care.repair.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    work.visit_resources(visit);
+                }
             }
             if let Some(Blocked::Stores(refusal)) = &mut machine.blocked {
                 refusal.visit_resources(visit);
@@ -645,8 +883,9 @@ impl Factory {
     }
 
     /// Termine les cycles échus et range leurs produits, dans l'ordre des dates
-    /// puis des machines.
-    pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<MachineId> {
+    /// puis des machines. Une machine s'use à la fin d'un cycle, et redevient neuve à
+    /// la fin d'un entretien.
+    pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change> {
         let mut finished = Vec::new();
         while let Some(&(at, id)) = self.finishes.first().filter(|(at, _)| *at <= now) {
             self.finishes.remove(&(at, id));
@@ -656,7 +895,14 @@ impl Factory {
             let Some(job) = machine.job.take() else {
                 continue;
             };
-            let recipe = &machine.recipe;
+            if let Some(care) = &mut machine.care {
+                care.wear = if job.maintenance {
+                    0
+                } else {
+                    care.wear.saturating_add(1)
+                };
+            }
+            let recipe = &machine.work(job.maintenance).recipe;
             if let Some(battery) = job.battery {
                 let index = usize::try_from(battery.0).unwrap_or(usize::MAX);
                 if let Some(cell) = self.batteries.get_mut(index) {
@@ -675,7 +921,11 @@ impl Factory {
             if machine.is_waiting() {
                 self.waiting.insert((machine.priority, id));
             }
-            finished.push(id);
+            finished.push(if job.maintenance {
+                Change::MaintenanceFinished(id)
+            } else {
+                Change::Finished(id)
+            });
         }
         finished
     }
@@ -690,7 +940,13 @@ impl Factory {
             let Some(machine) = self.machines.get_mut(&id) else {
                 return false;
             };
-            let recipe = &machine.recipe;
+            let maintenance = machine.is_requested();
+            let worn = machine.is_worn() && !maintenance;
+            let Work {
+                recipe,
+                inputs,
+                outputs,
+            } = machine.work(maintenance);
             let mut cell = machine
                 .battery
                 .and_then(|battery| self.batteries.get_mut(usize::try_from(battery.0).ok()?));
@@ -706,8 +962,9 @@ impl Factory {
                 },
             };
             let energy = recipe.power.during(recipe.duration);
-            let plan = supply
-                .check(&machine.inputs, &machine.outputs, recipe, stores, &kept)
+            let ready = if worn { Err(Blocked::Worn) } else { Ok(()) };
+            let plan = ready
+                .and_then(|()| supply.check(inputs, outputs, recipe, stores, &kept))
                 .and_then(|()| {
                     let until = now.checked_add(recipe.duration).ok_or(Blocked::Overflow)?;
                     let source = match &cell {
@@ -719,9 +976,7 @@ impl Factory {
                             .map(|(power, committed)| Source::Common(power, committed)),
                     }
                     .ok_or(Blocked::Overflow)?;
-                    let reservation = stores
-                        .reserve(&machine.inputs, &machine.outputs)
-                        .map_err(Blocked::Stores)?;
+                    let reservation = stores.reserve(inputs, outputs).map_err(Blocked::Stores)?;
                     Ok((until, source, reservation))
                 });
             match plan {
@@ -737,23 +992,33 @@ impl Factory {
                             self.energy_committed = committed;
                         }
                     }
-                    machine.remaining = machine.remaining.map(|left| left - 1);
+                    if !maintenance {
+                        machine.remaining = machine.remaining.map(|left| left - 1);
+                    }
+                    if let Some(care) = &mut machine.care {
+                        care.requested = false;
+                    }
                     machine.blocked = None;
                     machine.job = Some(Job {
                         since: now,
                         until,
                         reservation,
                         battery: machine.battery,
+                        maintenance,
                     });
                     self.finishes.insert((until, id));
-                    changes.push(Change::Started(id));
+                    changes.push(if maintenance {
+                        Change::MaintenanceStarted(id)
+                    } else {
+                        Change::Started(id)
+                    });
                 }
                 Err(cause) => {
                     if machine.blocked.map(|known| known.key()) != Some(cause.key()) {
                         changes.push(Change::Blocked(id, cause));
                     }
                     machine.blocked = Some(cause);
-                    if machine.keep_inputs {
+                    if machine.keep_inputs && !worn {
                         machine.keep(stores, &mut kept);
                     }
                 }
