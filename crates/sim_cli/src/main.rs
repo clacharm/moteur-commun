@@ -285,6 +285,50 @@ impl Texts {
                 ];
                 self.say("cli.event.observed", &arguments)
             }
+            Event::BatteryChanged(id, Some(battery)) => {
+                machine("cli.event.battery", id, name(&names.batteries, battery))
+            }
+            Event::BatteryChanged(id, None) => machine("cli.event.common_power", id, ""),
+            Event::BatteryCapacityChanged(id, capacity) => {
+                let joules = capacity.joules().0;
+                let battery = name(&names.batteries, id);
+                let arguments: [(&str, &dyn Display); 3] =
+                    [("date", &date), ("battery", &battery), ("capacity", &joules)];
+                self.say("cli.event.battery_capacity", &arguments)
+            }
+            Event::CapacityChanged {
+                place,
+                resource,
+                capacity,
+            } => {
+                let resource = catalog.resource(resource).map_or("?", |found| &found.key);
+                let arguments: [(&str, &dyn Display); 4] = [
+                    ("date", &date),
+                    ("place", &name(&names.inventories, place)),
+                    ("resource", &resource),
+                    ("capacity", &capacity),
+                ];
+                self.say("cli.event.capacity", &arguments)
+            }
+            Event::SpaceChanged(place, capacity) => {
+                let place = name(&names.inventories, place);
+                let arguments: [(&str, &dyn Display); 3] =
+                    [("date", &date), ("place", &place), ("capacity", &capacity)];
+                self.say("cli.event.space", &arguments)
+            }
+            Event::LevelLow(id, low) => {
+                let key = if low {
+                    "cli.event.low"
+                } else {
+                    "cli.event.restored"
+                };
+                let alarm = name(&names.alarms, id);
+                self.say(key, &[("date", &date), ("alarm", &alarm)])
+            }
+            Event::AlarmChanged(id) => {
+                let alarm = name(&names.alarms, id);
+                self.say("cli.event.alarm", &[("date", &date), ("alarm", &alarm)])
+            }
             Event::Transferred(_) => self.say("cli.event.transferred", &[("date", &date)]),
             Event::Refused(_, refusal) => {
                 let reason = self.say(refusal.key(), &[]);
@@ -463,6 +507,17 @@ impl Texts {
                 ];
                 println!("  {}", self.say("cli.known", &arguments));
             }
+        }
+        if !world.names.alarms.is_empty() {
+            println!("\n{}", self.say("cli.alarms", &[]));
+        }
+        for (alarm, id) in &world.names.alarms {
+            let key = match engine.alarm(*id) {
+                None => continue,
+                Some(state) if state.low => "cli.alarm.low",
+                Some(_) => "cli.alarm",
+            };
+            println!("  {}", self.say(key, &[("alarm", alarm)]));
         }
         println!("\n{}", self.say("cli.machines", &[]));
         for (machine, id) in &world.names.machines {

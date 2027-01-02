@@ -26,6 +26,7 @@ fn every_error_is_translated() {
         Error::InvalidTrade,
         Error::UnknownObserver,
         Error::UnknownStock,
+        Error::UnknownAlarm,
         Error::TimeOverflow,
         Error::SequenceExhausted,
         Error::Running,

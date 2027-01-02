@@ -23,6 +23,21 @@ pub enum Command {
         machine: MachineId,
         cycles: Option<u64>,
     },
+    SetBattery {
+        machine: MachineId,
+        battery: Option<BatteryId>,
+    },
+    SetBatteryCapacity(BatteryId, Energy),
+    SetCapacity {
+        place: InventoryId,
+        resource: ResourceId,
+        capacity: u64,
+    },
+    LimitSpace {
+        place: InventoryId,
+        capacity: u64,
+    },
+    SetAlarm(AlarmId, Alarm),
     SetRecharge(BatteryId, Power),
     SetRechargePriority {
         battery: BatteryId,
@@ -76,6 +91,16 @@ pub enum Event {
     KeepInputsChanged(MachineId, bool),
     CyclesChanged(MachineId, Option<u64>),
     RecipeChanged(MachineId),
+    BatteryChanged(MachineId, Option<BatteryId>),
+    BatteryCapacityChanged(BatteryId, Energy),
+    CapacityChanged {
+        place: InventoryId,
+        resource: ResourceId,
+        capacity: u64,
+    },
+    SpaceChanged(InventoryId, u64),
+    LevelLow(AlarmId, bool),
+    AlarmChanged(AlarmId),
     RechargeChanged(BatteryId, Power),
     RechargePriorityChanged(BatteryId, Option<u32>),
     PowerLimitChanged(Option<Power>),
@@ -120,6 +145,7 @@ pub enum Error {
     UnknownObserver,
     InvalidTrade,
     UnknownStock,
+    UnknownAlarm,
     TimeOverflow,
     SequenceExhausted,
     Running,
@@ -162,6 +188,10 @@ pub fn observe(
 pub fn known(&self, observer: ObserverId, subject: Subject) -> Option<&Observation>
 pub fn observations(&self, observer: ObserverId) -> impl Iterator<Item = &Observation>
 pub fn estimate(&self, observer: ObserverId, trade: &Trade) -> Result<Option<Quote>, Error>
+pub fn add_alarm(&mut self, alarm: Alarm) -> Result<AlarmId, Error>
+pub fn set_alarm(&mut self, id: AlarmId, alarm: Alarm) -> Result<(), Error>
+pub fn alarm(&self, id: AlarmId) -> Option<AlarmState>
+pub fn stock_gauge(&self, place: InventoryId, resource: ResourceId) -> Option<StockGauge>
 pub fn stores(&self) -> &Stores
 pub fn stores_mut(&mut self) -> &mut Stores
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
@@ -179,6 +209,7 @@ pub fn set_maintenance(&mut self, id: MachineId, maintenance: Option<Maintenance
 pub fn wear(&self, id: MachineId) -> Option<Wear>
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
+pub fn set_battery_capacity(&mut self, id: BatteryId, capacity: Energy) -> Result<(), Error>
 pub fn set_recharge(&mut self, id: BatteryId, power: Power) -> Result<(), Error>
 pub fn set_recharge_priority(&mut self, id: BatteryId, priority: Option<u32>) -> Result<(), Error>
 pub fn battery(&self, id: BatteryId) -> Option<BatteryState>
@@ -201,6 +232,42 @@ pub fn drive(
     emit: impl FnMut(SimTime, Event),
 ) -> Result<(), Error>
 pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
+
+pub struct AlarmId(/* private */);
+
+// impl AlarmId
+pub fn number(self) -> u64
+
+pub enum Alarm {
+    Stock {
+        place: InventoryId,
+        resource: ResourceId,
+        below: u64,
+    },
+    Battery {
+        battery: BatteryId,
+        below: Energy,
+    },
+}
+
+// impl Alarm
+pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
+
+pub struct AlarmState {
+    pub alarm: Alarm,
+    pub low: bool,
+}
+
+pub struct StockGauge {
+    pub balance: Balance,
+    pub room: u64,
+    pub entering: u128,
+    pub leaving: u128,
+}
+
+// impl StockGauge
+pub fn time_to_empty(&self) -> Option<SimDuration>
+pub fn time_to_full(&self) -> Option<SimDuration>
 
 pub struct ObserverId(/* private */);
 
@@ -414,6 +481,12 @@ pub fn open(
     capacity: u64,
     initial: u64,
 ) -> Result<(), Refusal>
+pub fn set_capacity(
+    &mut self,
+    inventory: InventoryId,
+    resource: ResourceId,
+    capacity: u64,
+) -> Result<(), Refusal>
 pub fn limit_space(&mut self, inventory: InventoryId, capacity: u64) -> Result<(), Refusal>
 pub fn set_unit_space(
     &mut self,
@@ -543,6 +616,9 @@ pub fn set_recharge_priority(
     id: BatteryId,
     priority: Option<u32>,
 ) -> Option<bool>
+pub fn set_battery_capacity(&mut self, now: SimTime, id: BatteryId, capacity: Energy) -> Option<Energy>
+pub fn next_crossing(&self, now: SimTime, id: BatteryId, level: Energy) -> Option<SimTime>
+pub fn stock_flows(&self, place: InventoryId, resource: ResourceId) -> (u128, u128)
 pub fn battery(&self, now: SimTime, id: BatteryId) -> Option<BatteryState>
 pub fn add_circuit(&mut self, now: SimTime, circuit: Circuit) -> Option<CircuitId>
 pub fn set_circuit(&mut self, id: MachineId, link: Option<HeatLink>) -> bool
@@ -583,11 +659,14 @@ pub struct BatteryState {
     pub reserved: Energy,
     pub recharge: Power,
     pub received: Power,
+    pub drawn: Power,
     pub priority: Option<u32>,
 }
 
 // impl BatteryState
 pub fn free(&self) -> Energy
+pub fn time_to_empty(&self) -> Option<SimDuration>
+pub fn time_to_full(&self) -> Option<SimDuration>
 
 pub struct CircuitId(/* private */);
 
@@ -766,6 +845,7 @@ pub struct Names {
     pub sources: BTreeMap<String, SourceId>,
     pub markets: BTreeMap<String, MarketId>,
     pub observers: BTreeMap<String, ObserverId>,
+    pub alarms: BTreeMap<String, AlarmId>,
 }
 
 pub struct Scenario {
@@ -840,6 +920,11 @@ pub enum Request {
         resource: ResourceId,
         size: u64,
     },
+    SetCapacity {
+        inventory: InventoryId,
+        resource: ResourceId,
+        capacity: u64,
+    },
     AddMachine {
         recipe: Recipe,
         from: InventoryId,
@@ -854,6 +939,9 @@ pub enum Request {
         battery: BatteryId,
         priority: Option<u32>,
     },
+    SetBatteryCapacity(BatteryId, Energy),
+    AddAlarm(Alarm),
+    SetAlarm(AlarmId, Alarm),
     AddObserver,
     Observe {
         observer: ObserverId,
@@ -888,6 +976,7 @@ pub enum Answer {
     MachineAdded(MachineId),
     BatteryAdded(BatteryId),
     CircuitAdded(CircuitId),
+    AlarmAdded(AlarmId),
     ObserverAdded(ObserverId),
     MarketAdded(MarketId),
     StockRefused(Refusal),
@@ -960,10 +1049,19 @@ pub fn set_unit_space(
     resource: ResourceId,
     size: u64,
 ) -> Result<(), Refusal>
+pub fn set_capacity(
+    &mut self,
+    inventory: InventoryId,
+    resource: ResourceId,
+    capacity: u64,
+) -> Result<(), Refusal>
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, machine: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
 pub fn set_recharge_priority(&mut self, battery: BatteryId, priority: Option<u32>) -> Result<(), Error>
+pub fn set_battery_capacity(&mut self, battery: BatteryId, capacity: Energy) -> Result<(), Error>
+pub fn add_alarm(&mut self, alarm: Alarm) -> Result<AlarmId, Error>
+pub fn set_alarm(&mut self, id: AlarmId, alarm: Alarm) -> Result<(), Error>
 pub fn add_observer(&mut self) -> ObserverId
 pub fn observe(
     &mut self,

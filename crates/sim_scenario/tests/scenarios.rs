@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices, observe and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices, observe, battery, battery_capacity, capacity, alarm and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -1004,4 +1004,107 @@ observe = { observer = "workshop:captain", inventory = "workshop:dock", resource
         "inventory = \"workshop:shelf\", resource = \"workshop:wood\" }",
     );
     assert_eq!(errors(&absent).len(), 1);
+}
+
+const GAUGES: &str = r#"
+[[batteries]]
+id = "workshop:cell"
+capacity_j = 50000
+
+[[alarms]]
+id = "workshop:wood_low"
+inventory = "workshop:yard"
+resource = "workshop:wood"
+below = 95
+
+[[alarms]]
+id = "workshop:cell_low"
+battery = "workshop:cell"
+below_j = 45000
+
+[[commands]]
+at_seconds = 1
+battery = { machine = "workshop:saw", battery = "workshop:cell" }
+
+[[commands]]
+at_seconds = 21
+battery = { machine = "workshop:saw" }
+
+[[commands]]
+at_seconds = 40
+battery_capacity = { battery = "workshop:cell", capacity_j = 90000 }
+
+[[commands]]
+at_seconds = 41
+capacity = { inventory = "workshop:shelf", resource = "workshop:product", value = 70 }
+
+[[commands]]
+at_seconds = 42
+capacity = { inventory = "workshop:shelf", value = 60 }
+
+[[commands]]
+at_seconds = 43
+alarm = { alarm = "workshop:wood_low", inventory = "workshop:yard", resource = "workshop:wood", below = 50 }
+"#;
+
+#[test]
+fn watched_levels_and_capacities_are_described_in_a_file() {
+    let text = format!("{REFERENCE}{GAUGES}");
+    let mut scenario = load(&text);
+    let (wood, cell) = (
+        scenario.names.alarms["workshop:wood_low"],
+        scenario.names.alarms["workshop:cell_low"],
+    );
+    let log = run(&mut scenario.engine, 50);
+    let signals: Vec<_> = log
+        .iter()
+        .filter_map(|(at, event)| match event {
+            Event::LevelLow(id, low) => Some((*at, *id, *low)),
+            _ => None,
+        })
+        .collect();
+    // Cycles sur batterie de 10 à 30 s, à 1 000 W ; 94 de bois à 30 s.
+    assert_eq!(signals, [(15, cell, true), (30, wood, true), (43, wood, false)]);
+    let shelf = scenario.names.inventories["workshop:shelf"];
+    let product = catalog(CONTENT).resource_id("workshop:product").unwrap();
+    let stores = scenario.engine.stores();
+    assert_eq!(stores.balance(shelf, product).unwrap().capacity, 70);
+    assert_eq!(stores.space(shelf).unwrap().capacity, 60);
+    let battery = scenario
+        .engine
+        .battery(scenario.names.batteries["workshop:cell"])
+        .unwrap();
+    assert_eq!(battery.capacity, Energy::from_joules(90_000));
+
+    let one = "alarms[0]: expected one battery, or one resource in one inventory";
+    for (old, new, expected) in [
+        (
+            "inventory = \"workshop:yard\"\nresource = \"workshop:wood\"\nbelow",
+            "below",
+            one,
+        ),
+        ("below = 95", "below = 95\nbattery = \"workshop:cell\"", one),
+        (
+            "inventory = \"workshop:yard\"\nresource",
+            "inventory = \"workshop:shelf\"\nresource",
+            "alarms[0].resource: expected an inventory that accepts this resource",
+        ),
+        (
+            "below_j = 45000",
+            "below = 45000",
+            "alarms[1].below: unknown field",
+        ),
+        (
+            "machine = \"workshop:saw\", battery = \"workshop:cell\"",
+            "machine = \"workshop:saw\", battery = \"workshop:none\"",
+            "battery.battery: nothing of this kind is called \"workshop:none\"",
+        ),
+    ] {
+        assert!(text.contains(old), "{old}");
+        let found = errors(&text.replacen(old, new, 1));
+        assert!(
+            found.iter().any(|error| error.ends_with(expected)),
+            "{expected}\n{found:?}"
+        );
+    }
 }

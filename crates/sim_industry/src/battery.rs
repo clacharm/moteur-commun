@@ -41,6 +41,8 @@ pub struct BatteryState {
     /// Puissance réellement reçue. Une batterie pleine ne prend que ce qu'elle fournit,
     /// et une batterie branchée sur l'alimentation commune ce qui reste à son rang.
     pub received: Power,
+    /// Puissance fournie aux cycles en cours.
+    pub drawn: Power,
     /// Rang de la recharge dans l'alimentation commune. `None` : elle a sa propre source.
     pub priority: Option<u32>,
 }
@@ -50,6 +52,19 @@ impl BatteryState {
     pub fn free(&self) -> Energy {
         self.charge.checked_sub(self.reserved).unwrap_or_default()
     }
+
+    /// Temps avant une batterie vide, si aucun débit ne change. `None` : déjà vide, ou
+    /// elle ne baisse pas. En pratique, les machines s'arrêtent avant.
+    pub fn time_to_empty(&self) -> Option<SimDuration> {
+        self.drawn.checked_sub(self.received)?.time_for(self.charge)
+    }
+
+    /// Temps avant une batterie pleine, si aucun débit ne change. `None` : déjà pleine,
+    /// ou elle ne monte pas.
+    pub fn time_to_full(&self) -> Option<SimDuration> {
+        let missing = self.capacity.checked_sub(self.charge)?;
+        self.received.checked_sub(self.drawn)?.time_for(missing)
+    }
 }
 
 /// Batterie au dernier changement de débit. Entre deux changements, la charge suit
@@ -58,8 +73,6 @@ impl BatteryState {
 pub(crate) struct Cell {
     pub(crate) since: SimTime,
     pub(crate) state: BatteryState,
-    /// Puissance prise par les cycles en cours.
-    pub(crate) draw: Power,
     /// Énergie prise à l'alimentation commune depuis le branchement.
     pub(crate) taken: Energy,
 }
@@ -79,9 +92,9 @@ impl Cell {
                 reserved: Energy::default(),
                 recharge,
                 received: recharge,
+                drawn: Power::default(),
                 priority: None,
             },
-            draw: Power::default(),
             taken: Energy::default(),
         }
     }
@@ -92,7 +105,10 @@ impl Cell {
         let Some(elapsed) = elapsed else {
             return self;
         };
-        let (supplied, drawn) = (self.state.received.during(elapsed), self.draw.during(elapsed));
+        let (supplied, drawn) = (
+            self.state.received.during(elapsed),
+            self.state.drawn.during(elapsed),
+        );
         let state = &mut self.state;
         let before = state.charge;
         state.charge = match supplied.checked_sub(drawn) {
@@ -131,7 +147,7 @@ impl Cell {
     /// ce qu'elle fournit.
     pub(crate) fn useful(&self) -> Power {
         if self.state.charge == self.state.capacity {
-            self.state.recharge.min(self.draw)
+            self.state.recharge.min(self.state.drawn)
         } else {
             self.state.recharge
         }
@@ -139,21 +155,53 @@ impl Cell {
 
     /// Date où la batterie sera pleine, si aucun débit ne change. `None` si elle l'est déjà.
     pub(crate) fn full_at(&self) -> Option<SimTime> {
-        let missing = self.state.capacity.checked_sub(self.state.charge)?;
-        let delay = self.state.received.checked_sub(self.draw)?.time_for(missing)?;
-        self.since.checked_add(delay)
+        self.since.checked_add(self.state.time_to_full()?)
+    }
+
+    /// Prochaine date où la charge passe sous un seuil ou le rejoint, si aucun débit ne
+    /// change. `None` si cela n'arrive pas.
+    pub(crate) fn crossing(&self, level: Energy) -> Option<SimTime> {
+        let BatteryState {
+            capacity,
+            charge,
+            received,
+            drawn,
+            ..
+        } = self.state;
+        if charge < level {
+            let missing = level.checked_sub(charge).filter(|_| level <= capacity)?;
+            let delay = received.checked_sub(drawn)?.time_for(missing)?;
+            return self.since.checked_add(delay);
+        }
+        if level == Energy::default() {
+            return None;
+        }
+        let spare = charge.checked_sub(level)?.picojoules();
+        let loss = drawn.checked_sub(received)?.milliwatts();
+        // À cette date la charge vaut au moins le seuil : elle est dessous une nanoseconde après.
+        let delay = spare.checked_div(loss.into())?.checked_add(1)?;
+        self.since.0.checked_add(u64::try_from(delay).ok()?).map(SimTime)
+    }
+
+    /// Change la capacité à la date de cette valeur. Elle contient au moins l'énergie
+    /// promise aux cycles en cours ; la charge en trop est perdue.
+    pub(crate) fn resize(mut self, capacity: Energy) -> Self {
+        let state = &mut self.state;
+        state.capacity = capacity.max(state.reserved);
+        state.charge = state.charge.min(state.capacity);
+        self
     }
 
     /// Promet l'énergie d'un cycle qui commence à la date de cette valeur.
     pub(crate) fn start(mut self, power: Power, energy: Energy) -> Option<Self> {
-        self.draw = self.draw.checked_add(power)?;
+        self.state.drawn = self.state.drawn.checked_add(power)?;
         self.state.reserved = self.state.reserved.checked_add(energy)?;
         Some(self)
     }
 
     /// Un cycle se termine à la date de cette valeur.
     pub(crate) fn stop(mut self, power: Power) -> Self {
-        self.draw = self.draw.checked_sub(power).unwrap_or_default();
+        self.state.drawn = self.state.drawn.checked_sub(power).unwrap_or_default();
         self
     }
 
@@ -176,7 +224,7 @@ impl Cell {
             Some(missing) if missing > Energy::default() => power.time_for(missing).map(SimDuration::nanos),
             _ => Some(0),
         };
-        let delay = wait(charge, received)?.max(wait(capacity, self.draw)?);
+        let delay = wait(charge, received)?.max(wait(capacity, self.state.drawn)?);
         self.since.0.checked_add(delay).map(SimTime)
     }
 }

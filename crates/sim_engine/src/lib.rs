@@ -9,10 +9,13 @@
 //! assert_eq!(count, 30);
 //! ```
 
+mod gauge;
 mod knowledge;
 mod market;
 mod source;
 
+use gauge::Alarms;
+pub use gauge::{Alarm, AlarmId, AlarmState, StockGauge};
 use knowledge::Knowledge;
 pub use knowledge::{Facts, Observation, ObserverId, Subject};
 use market::Markets;
@@ -68,6 +71,35 @@ pub enum Command {
         /// Nombre de cycles, ou `None` : sans fin.
         cycles: Option<u64>,
     },
+    /// Choisit la source des prochains cycles d'une machine.
+    SetBattery {
+        /// Machine concernée.
+        machine: MachineId,
+        /// Batterie, ou `None` : l'alimentation commune.
+        battery: Option<BatteryId>,
+    },
+    /// Change la capacité d'une batterie. Voir [`Engine::set_battery_capacity`].
+    SetBatteryCapacity(BatteryId, Energy),
+    /// Change la capacité d'un stock, ou répond [`Event::Refused`] si elle est trop
+    /// petite à cette date. Voir [`Stores::set_capacity`].
+    SetCapacity {
+        /// Lieu concerné.
+        place: InventoryId,
+        /// Ressource concernée.
+        resource: ResourceId,
+        /// Nouvelle capacité.
+        capacity: u64,
+    },
+    /// Change la place commune d'un lieu, ou répond [`Event::Refused`] si elle est trop
+    /// petite à cette date. Voir [`Stores::limit_space`].
+    LimitSpace {
+        /// Lieu concerné.
+        place: InventoryId,
+        /// Nouvelle place commune.
+        capacity: u64,
+    },
+    /// Remplace un seuil surveillé, par exemple après un changement de capacité.
+    SetAlarm(AlarmId, Alarm),
     /// Fixe la puissance de recharge d'une batterie. Nulle : la batterie est débranchée.
     SetRecharge(BatteryId, Power),
     /// Branche la recharge d'une batterie sur l'alimentation commune, ou l'en retire.
@@ -139,6 +171,8 @@ impl Command {
     pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         match self {
             Self::Transfer(line, _) => visit(&mut line.resource),
+            Self::SetCapacity { resource, .. } => visit(resource),
+            Self::SetAlarm(_, alarm) => alarm.visit_resources(visit),
             Self::SetRecipe { recipe, .. } => recipe.visit_resources(visit),
             Self::Observe { subject, .. } => subject.visit_resources(visit),
             Self::TransferAll(moves) => {
@@ -150,6 +184,9 @@ impl Command {
             | Self::SetMachine(..)
             | Self::SetPriority(..)
             | Self::SetKeepInputs(..)
+            | Self::SetBattery { .. }
+            | Self::SetBatteryCapacity(..)
+            | Self::LimitSpace { .. }
             | Self::SetRecharge(..)
             | Self::SetRechargePriority { .. }
             | Self::SetPowerLimit { .. }
@@ -195,6 +232,27 @@ pub enum Event {
     CyclesChanged(MachineId, Option<u64>),
     /// La recette d'une machine a changé, pour ses prochains cycles.
     RecipeChanged(MachineId),
+    /// La source des prochains cycles d'une machine a été choisie.
+    BatteryChanged(MachineId, Option<BatteryId>),
+    /// La capacité d'une batterie a changé. Elle peut dépasser la demande : elle contient
+    /// au moins l'énergie promise aux cycles en cours.
+    BatteryCapacityChanged(BatteryId, Energy),
+    /// La capacité d'un stock a été fixée.
+    CapacityChanged {
+        /// Lieu concerné.
+        place: InventoryId,
+        /// Ressource concernée.
+        resource: ResourceId,
+        /// Nouvelle capacité.
+        capacity: u64,
+    },
+    /// La place commune d'un lieu a été fixée.
+    SpaceChanged(InventoryId, u64),
+    /// Un niveau surveillé passe sous son seuil (`true`), ou le rejoint (`false`).
+    /// Dernier signal d'une date, après les départs de cycle.
+    LevelLow(AlarmId, bool),
+    /// Un seuil surveillé a été remplacé.
+    AlarmChanged(AlarmId),
     /// La puissance de recharge d'une batterie a changé.
     RechargeChanged(BatteryId, Power),
     /// La recharge d'une batterie a changé de rang ou de source.
@@ -235,7 +293,7 @@ pub enum Event {
     },
     /// Un transfert demandé a été fait.
     Transferred(Sequence),
-    /// Un transfert demandé était impossible à sa date. Rien n'a changé.
+    /// Un transfert ou une capacité demandés étaient impossibles à leur date. Rien n'a changé.
     Refused(Sequence, Refusal),
 }
 
@@ -298,6 +356,8 @@ pub enum Error {
     InvalidTrade,
     /// Le lieu n'existe pas ou n'accepte pas une des ressources.
     UnknownStock,
+    /// Aucun seuil surveillé ne porte cet identifiant.
+    UnknownAlarm,
     /// La date dépasse l'horizon.
     TimeOverflow,
     /// Tous les numéros de l'agenda sont utilisés.
@@ -327,6 +387,7 @@ impl Error {
             Self::InvalidTrade => "engine.error.invalid_trade",
             Self::UnknownObserver => "engine.error.unknown_observer",
             Self::UnknownStock => "engine.error.unknown_stock",
+            Self::UnknownAlarm => "engine.error.unknown_alarm",
             Self::TimeOverflow => "engine.error.time_overflow",
             Self::SequenceExhausted => "engine.error.sequence_exhausted",
             Self::Running => "engine.error.running",
@@ -354,6 +415,7 @@ impl std::fmt::Display for Error {
             Self::UnknownObserver => "observateur inconnu",
             Self::InvalidTrade => "le client et le marché ont un lieu en commun",
             Self::UnknownStock => "ce lieu n’accepte pas cette ressource",
+            Self::UnknownAlarm => "seuil surveillé inconnu",
             Self::TimeOverflow => "horizon temporel dépassé",
             Self::SequenceExhausted => "séquences épuisées",
             Self::Running => "mettre en pause avant le pas manuel",
@@ -411,6 +473,9 @@ struct EngineImage {
     // Absentes des sauvegardes de version 1 à 12.
     #[serde(default, skip_serializing_if = "Knowledge::is_empty")]
     knowledge: Knowledge,
+    // Absents des sauvegardes de version 1 à 13.
+    #[serde(default, skip_serializing_if = "Alarms::is_empty")]
+    alarms: Alarms,
     stores: Stores,
     factory: Factory,
 }
@@ -461,6 +526,7 @@ impl From<Engine> for EngineImage {
             sources: engine.sources,
             markets: engine.markets,
             knowledge: engine.knowledge,
+            alarms: engine.alarms,
             stores: engine.stores,
             factory: engine.factory,
         }
@@ -506,6 +572,7 @@ impl TryFrom<EngineImage> for Engine {
             sources: image.sources,
             markets: image.markets,
             knowledge: image.knowledge,
+            alarms: image.alarms,
             stores: image.stores,
             factory: image.factory,
             changed: image.changed,
@@ -536,9 +603,11 @@ pub struct Engine {
     sources: Sources,
     markets: Markets,
     knowledge: Knowledge,
+    alarms: Alarms,
     stores: Stores,
     factory: Factory,
-    /// Un changement peut permettre à une machine de démarrer.
+    /// Un changement peut permettre à une machine de démarrer, ou à un niveau de passer
+    /// son seuil.
     changed: bool,
 }
 
@@ -559,6 +628,7 @@ impl Engine {
             sources: Sources::default(),
             markets: Markets::default(),
             knowledge: Knowledge::default(),
+            alarms: Alarms::default(),
             stores: Stores::default(),
             factory: Factory::default(),
             changed: false,
@@ -588,6 +658,7 @@ impl Engine {
             sources,
             markets,
             knowledge,
+            alarms,
             stores,
             factory,
             changed,
@@ -600,6 +671,7 @@ impl Engine {
             && *sources == other.sources
             && *markets == other.markets
             && *knowledge == other.knowledge
+            && *alarms == other.alarms
             && *stores == other.stores
             && *factory == other.factory
             && *changed == other.changed
@@ -669,6 +741,7 @@ impl Engine {
             | Command::Maintain(id)
             | Command::SetRecipe { machine: id, .. }
             | Command::SetCycles { machine: id, .. }
+            | Command::SetBattery { machine: id, .. }
                 if self.factory.status(id).is_none() =>
             {
                 return Err(Error::UnknownMachine);
@@ -686,11 +759,15 @@ impl Engine {
             Command::SetSource(id, _) if self.source(id).is_none() => {
                 return Err(Error::UnknownSource);
             }
-            Command::SetRecharge(id, _) | Command::SetRechargePriority { battery: id, .. }
-                if self.battery(id).is_none() =>
-            {
+            Command::SetRecharge(id, _)
+            | Command::SetRechargePriority { battery: id, .. }
+            | Command::SetBatteryCapacity(id, _)
+            | Command::SetBattery {
+                battery: Some(id), ..
+            } if self.battery(id).is_none() => {
                 return Err(Error::UnknownBattery);
             }
+            Command::SetAlarm(id, alarm) => self.check_alarm(id, alarm)?,
             Command::SetHeatLoad(id, _) | Command::SetCooling { circuit: id, .. }
                 if self.circuit(id).is_none() =>
             {
@@ -842,6 +919,65 @@ impl Engine {
             return Ok(None);
         };
         self.markets.estimate(trade, view, prices, &self.stores).map(Some)
+    }
+
+    /// Surveille un stock ou une batterie. Chaque passage sous le seuil, puis chaque retour,
+    /// donne [`Event::LevelLow`] à sa date exacte. Un niveau déjà bas ne donne pas
+    /// d'événement : lire [`Engine::alarm`]. Chaque seuil est relu à chaque changement du
+    /// monde : en garder quelques dizaines, pas un par objet.
+    ///
+    /// # Errors
+    /// Refuse un stock ou une batterie inconnus.
+    pub fn add_alarm(&mut self, alarm: Alarm) -> Result<AlarmId, Error> {
+        self.check_level(alarm)?;
+        self.changed = true;
+        self.alarms
+            .add(alarm, self.now, &self.stores, &self.factory)
+            .ok_or(Error::UnknownStock)
+    }
+
+    /// Remplace un seuil, par exemple après un changement de capacité. Si le niveau est
+    /// bas pour l'un et pas pour l'autre, la prochaine avance le signale. Pendant la
+    /// simulation, préférer [`Command::SetAlarm`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse un seuil, un stock ou une batterie inconnus.
+    pub fn set_alarm(&mut self, id: AlarmId, alarm: Alarm) -> Result<(), Error> {
+        self.check_alarm(id, alarm)?;
+        self.changed |= self.alarms.set(id, alarm) == Some(true);
+        Ok(())
+    }
+
+    /// Lit un seuil et le dernier état signalé.
+    pub fn alarm(&self, id: AlarmId) -> Option<AlarmState> {
+        self.alarms.state(id)
+    }
+
+    /// Lit un stock et estime ses débits, au rythme des cycles en cours. `None` : ce lieu
+    /// n'accepte pas cette ressource. Parcourt toutes les machines : réserver à l'affichage.
+    pub fn stock_gauge(&self, place: InventoryId, resource: ResourceId) -> Option<StockGauge> {
+        let (entering, leaving) = self.factory.stock_flows(place, resource);
+        Some(StockGauge {
+            balance: self.stores.balance(place, resource)?,
+            room: self.stores.room_for(place, resource)?,
+            entering,
+            leaving,
+        })
+    }
+
+    fn check_alarm(&self, id: AlarmId, alarm: Alarm) -> Result<(), Error> {
+        self.alarm(id).ok_or(Error::UnknownAlarm)?;
+        self.check_level(alarm)
+    }
+
+    fn check_level(&self, alarm: Alarm) -> Result<(), Error> {
+        match alarm {
+            Alarm::Stock { place, resource, .. } if self.stores.balance(place, resource).is_none() => {
+                Err(Error::UnknownStock)
+            }
+            Alarm::Battery { battery, .. } if self.battery(battery).is_none() => Err(Error::UnknownBattery),
+            _ => Ok(()),
+        }
     }
 
     fn check_observer(&self, observer: ObserverId, subject: Subject) -> Result<(), Error> {
@@ -1025,7 +1161,8 @@ impl Engine {
     /// `None`. Un cycle commence seulement si la batterie contient déjà toute son
     /// énergie : il ne s'arrête donc jamais en route. Un cycle en cours garde sa
     /// source. Une machine sur batterie ne dépend plus de
-    /// [`Engine::set_power_limit`] ni de [`Engine::set_energy_budget`].
+    /// [`Engine::set_power_limit`] ni de [`Engine::set_energy_budget`]. Pendant la
+    /// simulation, préférer [`Command::SetBattery`], qui est datée.
     ///
     /// # Errors
     /// Refuse une machine ou une batterie inconnue.
@@ -1038,6 +1175,26 @@ impl Engine {
         }
         self.changed = true;
         Ok(())
+    }
+
+    /// Change la capacité d'une batterie, par exemple pour un modèle plus grand. Elle garde
+    /// au moins l'énergie promise aux cycles en cours ; la charge en trop est perdue.
+    /// Pendant la simulation, préférer [`Command::SetBatteryCapacity`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse une batterie inconnue.
+    pub fn set_battery_capacity(&mut self, id: BatteryId, capacity: Energy) -> Result<(), Error> {
+        self.resize_battery(id, capacity)
+            .map(drop)
+            .ok_or(Error::UnknownBattery)
+    }
+
+    /// Nouvelle capacité, si elle a changé.
+    fn resize_battery(&mut self, id: BatteryId, capacity: Energy) -> Option<Option<Energy>> {
+        let previous = self.battery(id)?.capacity;
+        let capacity = self.factory.set_battery_capacity(self.now, id, capacity)?;
+        self.changed |= capacity != previous;
+        Some((capacity != previous).then_some(capacity))
     }
 
     /// Fixe la puissance de recharge d'une batterie, nulle si elle est débranchée.
@@ -1206,6 +1363,7 @@ impl Engine {
         self.sources.visit_resources(visit);
         self.markets.visit_resources(visit);
         self.knowledge.visit_resources(visit);
+        self.alarms.visit_resources(visit);
         self.factory.visit_resources(visit);
         for action in self.agenda.actions_mut() {
             if let Action::Apply(command) = action {
@@ -1236,6 +1394,12 @@ impl Engine {
         {
             return Err("an observation is not consistent");
         }
+        if !self
+            .alarms
+            .fits(self.now, &self.stores, &self.factory, !self.changed)
+        {
+            return Err("a watched level is not consistent");
+        }
         let (mut updates, mut meetings) = (BTreeSet::new(), BTreeSet::new());
         for (key, action) in self.agenda.entries() {
             if key.at <= self.now {
@@ -1258,16 +1422,27 @@ impl Engine {
                 Action::Apply(Command::SetPrices { market, ref prices }) => {
                     self.check_prices(market, prices).is_ok()
                 }
+                Action::Apply(Command::SetBattery { machine, battery }) => {
+                    self.machine(machine).is_some()
+                        && battery.is_none_or(|battery| self.battery(battery).is_some())
+                }
+                Action::Apply(Command::SetAlarm(id, alarm)) => self.check_alarm(id, alarm).is_ok(),
                 Action::Apply(Command::SetSource(id, _)) => self.source(id).is_some(),
                 Action::Apply(
-                    Command::SetRecharge(id, _) | Command::SetRechargePriority { battery: id, .. },
+                    Command::SetRecharge(id, _)
+                    | Command::SetRechargePriority { battery: id, .. }
+                    | Command::SetBatteryCapacity(id, _),
                 ) => self.battery(id).is_some(),
                 Action::Apply(Command::SetHeatLoad(id, _)) => self.circuit(id).is_some(),
                 Action::Apply(Command::SetCooling { circuit, ref cooling }) => {
                     self.circuit(circuit).is_some() && is_cooling(cooling)
                 }
                 Action::Apply(
-                    Command::Transfer(..) | Command::TransferAll(_) | Command::SetPowerLimit { .. },
+                    Command::Transfer(..)
+                    | Command::TransferAll(_)
+                    | Command::SetCapacity { .. }
+                    | Command::LimitSpace { .. }
+                    | Command::SetPowerLimit { .. },
                 ) => true,
                 Action::Update(id) => {
                     updates.insert(id)
@@ -1338,7 +1513,7 @@ impl Engine {
     }
 
     /// À chaque date : alertes de chaleur, fins de cycle, arrivages, observations
-    /// reçues, rendez-vous, commandes, systèmes, puis départs.
+    /// reçues, rendez-vous, commandes, systèmes, départs, puis niveaux surveillés.
     fn advance(&mut self, target: SimTime, mut emit: impl FnMut(SimTime, Event)) {
         self.start_machines(&mut emit);
         while let Some(at) = [
@@ -1347,6 +1522,7 @@ impl Engine {
             self.factory.next_retry(),
             self.sources.next_date(),
             self.knowledge.next_date(),
+            self.alarms.next_date(),
             self.agenda.next_date(),
         ]
         .into_iter()
@@ -1355,7 +1531,7 @@ impl Engine {
         .filter(|at| *at <= target)
         {
             self.now = at;
-            self.changed |= self.factory.next_retry() == Some(at);
+            self.changed |= [self.factory.next_retry(), self.alarms.next_date()].contains(&Some(at));
             for change in self.factory.finish_due(at, &mut self.stores) {
                 self.changed = true;
                 emit(at, change.into());
@@ -1391,6 +1567,26 @@ impl Engine {
         }
         for change in self.factory.start_ready(self.now, &mut self.stores) {
             emit(self.now, change.into());
+        }
+        self.alarms
+            .review(self.now, &self.stores, &self.factory, |id, low| {
+                emit(self.now, Event::LevelLow(id, low));
+            });
+    }
+
+    fn resized(
+        &mut self,
+        result: Result<(), Refusal>,
+        event: Event,
+        sequence: Sequence,
+        emit: &mut impl FnMut(SimTime, Event),
+    ) {
+        match result {
+            Ok(()) => {
+                self.changed = true;
+                emit(self.now, event);
+            }
+            Err(refusal) => emit(self.now, Event::Refused(sequence, refusal)),
         }
     }
 
@@ -1460,6 +1656,40 @@ impl Engine {
             Command::SetSource(id, enabled) => {
                 if self.sources.set_enabled(id, enabled) {
                     emit(self.now, Event::SourceChanged(id, enabled));
+                }
+            }
+            Command::SetBattery { machine, battery } => {
+                if self.factory.set_battery(machine, battery) {
+                    self.changed = true;
+                    emit(self.now, Event::BatteryChanged(machine, battery));
+                }
+            }
+            Command::SetBatteryCapacity(id, capacity) => {
+                if let Some(Some(capacity)) = self.resize_battery(id, capacity) {
+                    emit(self.now, Event::BatteryCapacityChanged(id, capacity));
+                }
+            }
+            Command::SetCapacity {
+                place,
+                resource,
+                capacity,
+            } => {
+                let result = self.stores.set_capacity(place, resource, capacity);
+                let event = Event::CapacityChanged {
+                    place,
+                    resource,
+                    capacity,
+                };
+                self.resized(result, event, sequence, emit);
+            }
+            Command::LimitSpace { place, capacity } => {
+                let result = self.stores.limit_space(place, capacity);
+                self.resized(result, Event::SpaceChanged(place, capacity), sequence, emit);
+            }
+            Command::SetAlarm(id, alarm) => {
+                if self.alarms.set(id, alarm) == Some(true) {
+                    self.changed = true;
+                    emit(self.now, Event::AlarmChanged(id));
                 }
             }
             Command::SetRecharge(id, power) => {

@@ -111,6 +111,16 @@ fn describe(event: Event) -> (u64, u64, u64) {
             let detail = mix(mix(observation.sent.0, facts), latest.into());
             (31, observation.observer.number(), detail)
         }
+        Event::BatteryChanged(id, Some(battery)) => (32, id.number(), battery.number()),
+        Event::BatteryChanged(id, None) => (33, id.number(), 0),
+        Event::BatteryCapacityChanged(id, capacity) => {
+            let (joules, rest) = capacity.joules();
+            (34, id.number(), mix(joules as u64, rest as u64))
+        }
+        Event::CapacityChanged { capacity, .. } => (35, 0, capacity),
+        Event::SpaceChanged(_, capacity) => (36, 0, capacity),
+        Event::LevelLow(id, low) => (37, id.number(), low.into()),
+        Event::AlarmChanged(id) => (38, id.number(), 0),
     }
 }
 

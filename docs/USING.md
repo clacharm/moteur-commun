@@ -27,6 +27,8 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
 | Share one power source between machines and recharges | `Engine::set_power_limit` and `Engine::set_recharge_priority` |
 | Run machines on a battery | `industry::Battery` and `Engine::set_battery` |
+| Warn when a stock or a battery is low | `Engine::add_alarm`, then react to `Event::LevelLow` |
+| Show a gauge, with the time that is left | `Engine::stock_gauge` and `Engine::battery` |
 | Heat machines up and cool them | `industry::Circuit` and `Engine::set_circuit` |
 | Wear machines out and maintain them | `industry::Maintenance` and `Engine::set_maintenance` |
 | Receive goods at random dates | `Engine::add_source` |
@@ -134,7 +136,7 @@ assert_eq!(stores.balance(shop, chair).unwrap().total, 1);
 
 `check` tells you whether `reserve` would succeed, without changing anything. `holds` tells you whether an open job concerns exactly the given lines. To read the state, use `balance` (with `free` and `room`) and `pending`, the number of open jobs.
 
-To share one capacity between all the resources of an inventory, such as a hold or a warehouse, use `limit_space`. By default one unit takes one space; `set_unit_space` changes it. What is promised already takes its space.
+To share one capacity between all the resources of an inventory, such as a hold or a warehouse, use `limit_space`. By default one unit takes one space; `set_unit_space` changes it. What is promised already takes its space. Call `limit_space` again to change the space, and `set_capacity` to change the capacity of one resource: both refuse a value too small for what is there or promised. A capacity of zero closes an empty stock.
 
 ```rust
 use simwright::resources::{Line, Refusal, ResourceId, Stores};
@@ -375,7 +377,64 @@ assert_eq!(started, Some(SimTime(50 * SECOND)));
 - A machine on a battery does not depend on `set_power_limit` or `set_energy_budget`, and `power_used` and `energy_used` do not count it. They count the recharge, if it is taken from the common power.
 - By default, the recharge has its own source and is not taken from the common power. To take it from the same reactor as the machines, see [One reactor for machines and batteries](#one-reactor-for-machines-and-batteries).
 - Machines that share a battery start by priority, as usual, but nothing is kept for a machine that waits: small cycles may keep a larger one waiting. Give each robot its own battery to avoid this.
-- `set_battery` applies to the next cycles. A cycle in progress keeps its source.
+- `set_battery` applies to the next cycles. A cycle in progress keeps its source. `Command::SetBattery { machine, battery }` does the same at a date, with `Event::BatteryChanged`.
+- `set_battery_capacity`, or the dated `Command::SetBatteryCapacity(battery, capacity)`, changes the size of a battery. The charge that no longer fits is lost. The energy promised to the cycles in progress is always kept, so the capacity can be larger than requested: `Event::BatteryCapacityChanged` gives the real one.
+
+### Gauges and alarms
+
+An alarm watches a stock or a battery and tells when its level goes below a threshold, and when it is back. A gauge gives the level, the flows and the time that is left, without moving time.
+
+```rust
+use simwright::engine::{Alarm, Command, Engine, Event, SimDuration, SimTime};
+use simwright::industry::Recipe;
+use simwright::resources::ResourceId;
+use simwright::units::Power;
+
+const SECOND: u64 = 1_000_000_000;
+let air = ResourceId(1);
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let tank = engine.stores_mut().add_inventory().unwrap();
+engine.stores_mut().open(tank, air, 100, 40).unwrap();
+let crew = Recipe {
+    inputs: vec![(air, 6)], // for one minute
+    outputs: vec![],
+    duration: SimDuration::from_secs(60).unwrap(),
+    power: Power::default(),
+    heat: None,
+};
+engine.add_machine(crew, tank, tank);
+let alarm = engine.add_alarm(Alarm::Stock { place: tank, resource: air, below: 20 }).unwrap(); // 20 %
+
+// A larger tank arrives: the threshold follows.
+let larger = Command::SetCapacity { place: tank, resource: air, capacity: 150 };
+engine.submit(SimTime(100 * SECOND), larger).unwrap();
+let threshold = Alarm::Stock { place: tank, resource: air, below: 30 };
+engine.submit(SimTime(100 * SECOND), Command::SetAlarm(alarm, threshold)).unwrap();
+
+let mut warned = None;
+engine.run_until(SimTime(130 * SECOND), |at, event| {
+    if event == Event::LevelLow(alarm, true) {
+        warned = Some(at);
+    }
+}).unwrap();
+assert_eq!(warned, Some(SimTime(120 * SECOND))); // 28 left
+assert!(engine.alarm(alarm).unwrap().low);
+
+let gauge = engine.stock_gauge(tank, air).unwrap();
+assert_eq!(gauge.balance.total, 28);
+assert_eq!(gauge.leaving, 100_000_000); // 0.1 unit per second, in billionths
+assert_eq!(gauge.time_to_empty(), SimDuration::from_secs(280)); // an estimate
+assert_eq!(gauge.time_to_full(), None); // it does not go up
+```
+
+- `Event::LevelLow(alarm, true)` comes when the level goes below the threshold, and `false` when it reaches it again. The date is exact, also for a battery between two cycles. It is the last event of its date, after the cycles that start. What goes below and comes back at the same date gives nothing.
+- A level that is already low when you add the alarm gives no event: read `alarm`. The level is the total, reserved quantities included.
+- A threshold is a quantity, not a percentage. Change it with the capacity: `Command::SetAlarm` answers with `Event::AlarmChanged`, and `set_alarm` does the same between two runs. A threshold of zero never warns.
+- Every alarm is read again at each change of the world. Keep a few dozen of them, not one for each object.
+- `Command::SetCapacity` and `Command::LimitSpace { place, capacity }` are the dated forms of `set_capacity` and `limit_space`. They answer with `Event::CapacityChanged` or `Event::SpaceChanged`, or with `Event::Refused` if the contents do not fit at that date.
+- **The flows of a stock, and its time left, are estimates.** A stock changes only when a cycle ends. `stock_gauge` spreads each cycle in progress over its duration, and does not know about transfers, deliveries, trades or blocked machines. Tell the player that it is an estimate. It reads all the machines: use it for the display.
+- For a battery, `BatteryState` gives `received` and `drawn`, and its own `time_to_empty` and `time_to_full`. They are exact as long as no cycle starts or ends and no command changes the recharge.
+- For the progress of a cycle, use `since` and `until` of `Status::Running`, and `now`.
 
 ### One reactor for machines and batteries
 
@@ -764,7 +823,7 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `recharge_priority = { battery, value }` (without `value`: its own source), `power_limit = { power_w }` (without `power_w`: no limit), `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`), `sell = { market, quantity, from, purse, limit, whole }`, `buy = { market, quantity, to, purse, limit, whole }` (`limit` and `whole` are optional), `prices = { market, buys, sells }`, `observe = { observer, delay_seconds }` with `market`, `machine`, or `inventory` and `resource` (without `delay_seconds`: received at once), or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `recharge_priority = { battery, value }` (without `value`: its own source), `power_limit = { power_w }` (without `power_w`: no limit), `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`), `sell = { market, quantity, from, purse, limit, whole }`, `buy = { market, quantity, to, purse, limit, whole }` (`limit` and `whole` are optional), `prices = { market, buys, sells }`, `observe = { observer, delay_seconds }` with `market`, `machine`, or `inventory` and `resource` (without `delay_seconds`: received at once), `battery = { machine, battery }` (without `battery`: the common power), `battery_capacity = { battery, capacity_j }`, `capacity = { inventory, resource, value }` (without `resource`: the shared space), `alarm = { alarm, ... }` with the same fields as in `[[alarms]]`, or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
 - A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). With `recharge_priority`, the recharge is taken from the common power, at this rank. A machine uses it with `battery = "<battery>"`.
@@ -773,6 +832,7 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 - Random deliveries are tables of `[[sources]]`, with `id`, `seed`, `shortest_seconds`, `longest_seconds`, `to` and `lots = [{ resource, least, most, weight }]`. `weight` is 1 by default. The key of a source is part of its seed, so two sources may share the same `seed`.
 - A market is a table of `[[markets]]`, with `id`, `resource`, `inventory`, `money`, `till`, `lot` (1 by default), and `buys` and `sells`, which are lists of `{ from, price }`. `from` is 0 by default.
 - An observer is a table of `[[observers]]`, with only an `id`.
+- A watched level is a table of `[[alarms]]`, with `id`, and either `inventory`, `resource` and `below`, or `battery` and `below_j`.
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.
@@ -899,7 +959,7 @@ let replayed = game.journal().replay(|_, _| {}).unwrap();
 assert!(replayed.same_world(game.engine()));
 ```
 
-- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_recharge_priority`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Markets: `add_market`. Observers: `add_observer`, `observe`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
+- Stocks: `add_inventory`, `open`, `set_capacity`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_battery_capacity`, `set_recharge_priority`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Markets: `add_market`. Observers: `add_observer`, `observe`. Alarms: `add_alarm`, `set_alarm`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
 - A new machine starts at the next advance, at the current date. Make all its settings before that advance. With `set_cycles(machine, Some(0))`, it waits.
 - To add something at a given date, take an appointment with `schedule`, advance to this date, then add it.
 - `open` may bring an initial stock out of nothing. To pay for a purchase, use `Command::Trade`. To move goods, use `Command::Transfer`.

@@ -150,7 +150,7 @@ stocks = [{ resource = "workshop:product", capacity = 5 }]
         "15 s, workshop:saw: stop requested",
         "20 s, workshop:saw: cycle finished",
         "20 s, transfer done",
-        "21 s, transfer refused: not enough stock",
+        "21 s, request refused: not enough stock",
         "30 s, workshop:saw: switched on",
         "40 s, workshop:saw: blocked, not enough energy left for a full cycle",
     ] {
@@ -580,6 +580,69 @@ prices = { market = "workshop:exchange", buys = [{ price = 4 }] }
         "  workshop:captain, vu à 2 s : workshop:dock, workshop:wood : 20",
         "  workshop:captain, vu à 4 s : workshop:saw : cycle en cours, fin à 10 s",
         "  workshop:exchange : achète à 4, vend à aucun prix, par lot de 1",
+    ] {
+        assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+    }
+}
+
+#[test]
+fn watched_levels_are_shown() {
+    let folder = Folder::new("levels");
+    let text = read(SCENARIO)
+        + r#"
+[[batteries]]
+id = "workshop:cell"
+capacity_j = 50000
+[[alarms]]
+id = "workshop:wood_low"
+inventory = "workshop:yard"
+resource = "workshop:wood"
+below = 95
+[[alarms]]
+id = "workshop:cell_low"
+battery = "workshop:cell"
+below_j = 45000
+[[commands]]
+at_seconds = 1
+battery = { machine = "workshop:saw", battery = "workshop:cell" }
+[[commands]]
+at_seconds = 21
+battery = { machine = "workshop:saw" }
+[[commands]]
+at_seconds = 40
+battery_capacity = { battery = "workshop:cell", capacity_j = 90000 }
+[[commands]]
+at_seconds = 41
+capacity = { inventory = "workshop:shelf", resource = "workshop:product", value = 70 }
+[[commands]]
+at_seconds = 42
+capacity = { inventory = "workshop:shelf", value = 60 }
+[[commands]]
+at_seconds = 43
+alarm = { alarm = "workshop:wood_low", inventory = "workshop:yard", resource = "workshop:wood", below = 50 }
+"#;
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) = run(&[
+        "run",
+        &scenario,
+        "--content",
+        CONTENT,
+        "--until",
+        "44",
+        "--events",
+    ]);
+    assert!(success, "{errors}");
+    for line in [
+        "1 s, workshop:saw : branchée sur workshop:cell",
+        "21 s, workshop:saw : branchée sur l’alimentation commune",
+        "30 s, workshop:wood_low : niveau bas",
+        "40 s, workshop:cell : capacité de 90000 J",
+        "41 s, workshop:shelf, workshop:product : capacité de 70",
+        "42 s, workshop:shelf : place commune de 60",
+        "43 s, workshop:wood_low : nouveau seuil",
+        "43 s, workshop:wood_low : niveau rétabli",
+        "  workshop:wood_low : niveau suffisant",
+        "  workshop:cell_low : niveau bas",
     ] {
         assert!(output.lines().any(|found| found == line), "{line}\n{output}");
     }

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use sim_content::Catalog;
 use sim_engine::{
-    AppointmentId, Command, Engine, Error, Event, Lot, Market, PriceStep, Prices, Random, Side, SimDuration,
-    SimTime, Source, SourceId, Subject, SystemId, Trade,
+    Alarm, AppointmentId, Command, Engine, Error, Event, Lot, Market, PriceStep, Prices, Random, Side,
+    SimDuration, SimTime, Source, SourceId, Subject, SystemId, Trade,
 };
 use sim_industry::{Battery, BatteryId, Circuit, CoolingStep, HeatLink, MachineId, Maintenance, Recipe};
 use sim_localization::Translations;
@@ -972,4 +972,92 @@ fn observations_are_replayed() {
     let (engine, events) = replayed(recorder.journal());
     assert_eq!(events, log);
     assert_eq!(engine.observations(captain).count(), 2);
+}
+
+#[test]
+fn watched_levels_and_capacities_are_replayed() {
+    let mut world = world();
+    let mut log = Log::new();
+    run(&mut world.recorder, 20, &mut log);
+    let recorder = &mut world.recorder;
+    let ore = |below| Alarm::Stock {
+        place: world.dock,
+        resource: world.ore,
+        below,
+    };
+    let alarm = recorder.add_alarm(ore(40)).unwrap();
+    let battery = world.battery;
+    let charge = Alarm::Battery {
+        battery,
+        below: Energy::from_joules(5_000),
+    };
+    recorder.add_alarm(charge).unwrap();
+    let unknown = Alarm::Stock {
+        place: recorder.add_inventory().unwrap(),
+        resource: world.ore,
+        below: 1,
+    };
+    assert_eq!(recorder.add_alarm(unknown), Err(Error::UnknownStock));
+    recorder.set_alarm(alarm, ore(1_000)).unwrap();
+    // Sans changement de date, l'avance donne déjà le signal.
+    run(recorder, 20, &mut log);
+    assert_eq!(log.last(), Some(&(seconds(20), Event::LevelLow(alarm, true))));
+    recorder.set_alarm(alarm, ore(10)).unwrap();
+    recorder.set_capacity(world.hold, world.ore, 15).unwrap();
+    assert!(recorder.set_capacity(world.hold, world.ore, 1).is_err());
+    recorder
+        .set_battery_capacity(battery, Energy::from_joules(12_000))
+        .unwrap();
+    for (second, command) in [
+        (22, Command::SetRecharge(battery, Power::from_watts(700).unwrap())),
+        (
+            30,
+            Command::SetBattery {
+                machine: world.machines[0],
+                battery: Some(battery),
+            },
+        ),
+        (
+            35,
+            Command::SetBattery {
+                machine: world.machines[1],
+                battery: None,
+            },
+        ),
+        (
+            40,
+            Command::SetBatteryCapacity(battery, Energy::from_joules(20_000)),
+        ),
+        (
+            41,
+            Command::SetCapacity {
+                place: world.hold,
+                resource: world.ore,
+                capacity: 2,
+            },
+        ),
+        (
+            42,
+            Command::SetCapacity {
+                place: world.hold,
+                resource: world.ore,
+                capacity: 50,
+            },
+        ),
+        (
+            43,
+            Command::LimitSpace {
+                place: world.hold,
+                capacity: 60,
+            },
+        ),
+        (44, Command::SetAlarm(alarm, ore(50))),
+    ] {
+        recorder.submit(seconds(second), command).unwrap();
+    }
+    run(recorder, 90, &mut log);
+    let (engine, events) = replayed(&reload(recorder.journal()));
+    assert_eq!(events, log);
+    assert_eq!(engine, *recorder.engine());
+    assert_eq!(engine.stores().space(world.hold).unwrap().capacity, 60);
 }

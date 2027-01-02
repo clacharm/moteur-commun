@@ -987,6 +987,46 @@ impl Factory {
             .filter_map(move |&(_, id)| Some(self.cell(id)?.at(now)))
     }
 
+    /// Change la capacité d'une batterie. Elle garde au moins l'énergie promise aux
+    /// cycles en cours ; la charge en trop est perdue. Renvoie `None` si la batterie est
+    /// inconnue, sinon la capacité obtenue.
+    pub fn set_battery_capacity(&mut self, now: SimTime, id: BatteryId, capacity: Energy) -> Option<Energy> {
+        let cell = self.cell_mut(id)?;
+        *cell = cell.at(now).resize(capacity);
+        Some(cell.state.capacity)
+    }
+
+    /// Prochaine date où la charge d'une batterie passe sous un seuil ou le rejoint, si
+    /// aucun débit ne change.
+    pub fn next_crossing(&self, now: SimTime, id: BatteryId, level: Energy) -> Option<SimTime> {
+        self.cell(id)?.at(now).crossing(level)
+    }
+
+    /// Ce que les cycles et les entretiens en cours rendent et prennent à un stock, étalé
+    /// sur leur durée, en milliardièmes d'unité par seconde.
+    pub fn stock_flows(&self, place: InventoryId, resource: ResourceId) -> (u128, u128) {
+        let mut flows = (0_u128, 0_u128);
+        for machine in self.machines.values() {
+            let Some(job) = machine.job else {
+                continue;
+            };
+            let work = machine.work(job.maintenance);
+            // Le produit tient sur 128 bits : 64 bits, et moins de 60 pour le facteur.
+            let rate = |line: &Line| {
+                u128::from(line.amount) * 1_000_000_000_000_000_000 / u128::from(work.recipe.duration.nanos())
+            };
+            let sum = |lines: &[Line]| {
+                let found = lines
+                    .iter()
+                    .filter(|line| (line.inventory, line.resource) == (place, resource));
+                found.map(rate).fold(0, u128::saturating_add)
+            };
+            flows.0 = flows.0.saturating_add(sum(&work.outputs));
+            flows.1 = flows.1.saturating_add(sum(&work.inputs));
+        }
+        flows
+    }
+
     /// Lit une batterie à une date.
     pub fn battery(&self, now: SimTime, id: BatteryId) -> Option<BatteryState> {
         self.cell(id).map(|cell| cell.at(now).read())
