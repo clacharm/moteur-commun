@@ -283,3 +283,79 @@ fn a_repair_can_cost_more_than_a_planned_maintenance() {
         assert_eq!((mine.stock()[1], mine.wear()), (parts, 0));
     }
 }
+
+/// Un robot qui change de minerai reste la même machine : son usure le suit.
+#[test]
+fn a_new_recipe_keeps_the_wear_and_waits_for_the_cycle() {
+    let mut mine = mine(2);
+    let (drill, hold) = (mine.drill, mine.hold);
+    let melt = Recipe {
+        inputs: vec![(ORE, 1)],
+        outputs: vec![(SCRAP, 4)],
+        duration: SimDuration::from_secs(5).unwrap(),
+        power: Power::default(),
+    };
+    let change = |recipe: &Recipe| Command::SetRecipe {
+        machine: drill,
+        recipe: recipe.clone(),
+        from: hold,
+        to: hold,
+    };
+    let at = |second| SimTime(second * SECOND);
+    mine.engine.submit(at(12), change(&care(hold, 0).recipe)).unwrap();
+    mine.engine.submit(at(15), change(&melt)).unwrap(); // remplace le précédent
+    let log = mine.run(30);
+    assert_eq!(
+        log[3..],
+        [
+            (12, Event::RecipeChanged(drill)),
+            (15, Event::RecipeChanged(drill)),
+            (20, Event::Finished(drill)),
+            (20, Event::Started(drill)),
+            (25, Event::Finished(drill)),
+            (25, Event::Blocked(drill, Blocked::Worn)),
+        ]
+    );
+    // Deux minerais extraits à 100 W, puis un fondu sans énergie.
+    assert_eq!((mine.stock(), mine.wear()), ([1, 2, 4], 3));
+    assert_eq!(mine.engine.energy_used(), Energy::from_joules(2_000));
+
+    // Pendant un entretien, la nouvelle recette attend aussi son tour.
+    mine.maintain(40);
+    let dig = Recipe {
+        inputs: Vec::new(),
+        outputs: vec![(ORE, 10)],
+        ..melt.clone()
+    };
+    mine.engine.submit(at(50), change(&dig)).unwrap();
+    mine.run(75);
+    assert_eq!((mine.stock(), mine.wear()), ([11, 0, 5], 1));
+
+    let stranger = mine.engine.clone().add_machine(dig.clone(), hold, hold);
+    let command = Command::SetRecipe {
+        machine: stranger,
+        recipe: dig.clone(),
+        from: hold,
+        to: hold,
+    };
+    assert_eq!(mine.engine.submit(at(90), command), Err(Error::UnknownMachine));
+    assert_eq!(
+        mine.engine.set_recipe(stranger, dig, hold, hold),
+        Err(Error::UnknownMachine)
+    );
+}
+
+#[test]
+fn a_new_recipe_wakes_a_blocked_machine() {
+    let mut mine = mine(0);
+    let (drill, hold) = (mine.drill, mine.hold);
+    let recipe = care(hold, 0).recipe; // aucune pièce en stock
+    let dig = Recipe {
+        inputs: Vec::new(),
+        ..recipe.clone()
+    };
+    mine.engine.set_recipe(drill, recipe, hold, hold).unwrap();
+    assert!(matches!(mine.run(10)[..], [(0, Event::Blocked(..))]));
+    mine.engine.set_recipe(drill, dig, hold, hold).unwrap();
+    assert_eq!(mine.run(20), [(10, Event::Started(drill))]);
+}

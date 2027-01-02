@@ -306,6 +306,7 @@ engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap()
 - During the simulation, move goods with `Command::Transfer`: it is dated, so a replay gives the same result. It answers with `Event::Transferred` or `Event::Refused`. For several goods at once, or an exchange, use `Command::TransferAll(vec![(line, to), ...])`: all the moves are done in the order given, or none. Each one may use the space freed by the ones before it, so unload first. `Stores::transfer_all` does the same between two runs.
 - `set_cycles(machine, Some(8))` makes a machine stop after 8 more cycles; its status is then `Done`.
 - To change the orders during the simulation, send `Command::SetPriority(machine, 2)` or `Command::SetCycles { machine, cycles: Some(8) }`. They are dated, and a cycle in progress always ends. They answer with `Event::PriorityChanged` or `Event::CyclesChanged`. Every machine starts with priority 0; `set_priority` changes it before the start.
+- To give a machine other work, send `Command::SetRecipe { machine, recipe, from, to }`. It is dated and answers with `Event::RecipeChanged`. A cycle in progress ends as planned, with its own products and places, then the new recipe is used. The machine stays the same: its wear, battery, priority and number of cycles are kept. So a robot that goes from one ore to another is one machine, not one for each ore. Keep the recipes ready on your side, for example from `Catalog::recipe`. `set_recipe` does the same between two runs.
 - By default, a blocked machine keeps nothing: a machine that comes after it may take the pieces it waits for. `set_keep_inputs(machine, true)`, or the dated `Command::SetKeepInputs(machine, true)`, makes it keep the free inputs that its next cycle consumes. The event is `Event::KeepInputsChanged`.
   - It keeps them only from the machines that come after it, and only while it is blocked: not during a cycle, and not when it is stopped. Two machines never block each other this way.
   - What the cycle gives back to the same inventory, such as a tool, is not kept.
@@ -481,7 +482,7 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }` or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }` or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
 - A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). A machine uses it with `battery = "<battery>"`.
@@ -529,7 +530,7 @@ assert!(matches!(load(&saved[..saved.len() / 2], &catalog), Err(Error::Invalid(_
 - `MachineId`, `InventoryId`, `AppointmentId` and the other identifiers stay valid. For a log or a label, `number` gives the rank of a machine, a battery, an appointment or a command. They implement the `serde` traits, so you can store them in your own state.
 - Saves made by an earlier version of the engine still load. A save from a later version is refused with `Error::Version`.
 - Events are not kept. To find them again, [record the requests and replay them](#record-and-replay).
-- To keep a state in memory only, clone the engine. `resources` lists the resources in use, and `renumber_resources` changes their identifiers; `load` already does it for you. `visit_resources` is the same tool for `Stores`, `Refusal` and `Command`.
+- To keep a state in memory only, clone the engine. `resources` lists the resources in use, and `renumber_resources` changes their identifiers; `load` already does it for you. `visit_resources` is the same tool for `Stores`, `Recipe`, `Refusal` and `Command`.
 
 ## Record and replay
 

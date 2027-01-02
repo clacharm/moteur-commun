@@ -95,9 +95,12 @@ fn busy() -> Shop {
     let robot = engine.add_machine(recipe, truck, truck);
     engine.set_battery(robot, Some(battery)).unwrap();
     // Il s'use, puis attend un entretien demandé trop tôt pour que les pièces soient là.
+    engine.stores_mut().open(shop.yard, product, 500, 0).unwrap();
     let parts = engine.stores_mut().add_inventory().unwrap();
     engine.stores_mut().open(parts, wood, 50, 0).unwrap();
     engine.stores_mut().open(parts, product, 50, 0).unwrap();
+    let mut slower = catalog.recipe("shop:make").unwrap().clone();
+    slower.duration = SimDuration::from_secs(13).unwrap();
     let mut longer = catalog.recipe("shop:make").unwrap().clone();
     longer.duration = SimDuration::from_secs(17).unwrap();
     let maintenance = Maintenance {
@@ -118,6 +121,24 @@ fn busy() -> Shop {
     for (second, command) in [
         (170, Command::SetEnabled(SystemId(7), false)),
         (175, Command::SetRecharge(battery, Power::from_watts(70).unwrap())),
+        (
+            22,
+            Command::SetRecipe {
+                machine: robot,
+                recipe: slower.clone(),
+                from: truck,
+                to: shop.yard,
+            },
+        ),
+        (
+            213,
+            Command::SetRecipe {
+                machine: robot,
+                recipe: slower,
+                from: truck,
+                to: truck,
+            },
+        ),
         (60, Command::Maintain(robot)),
         (80, Command::Transfer(Line::new(truck, wood, 6), parts)),
         (160, Command::Maintain(robot)),
@@ -302,7 +323,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 8] {
+    for version in [0, 9] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -314,7 +335,7 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 7", "schema_version = 1")
+        .replace("schema_version = 8", "schema_version = 1")
         .replace("priority = 0\n", "")
         .replace("keep_inputs = false\n", "")
         .replace("spaces = []\n", "")

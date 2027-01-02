@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sim_content::Catalog;
 use sim_engine::{AppointmentId, Command, Engine, Error, Event, SimDuration, SimTime, SystemId};
-use sim_industry::{Battery, BatteryId, MachineId, Maintenance};
+use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
 use sim_localization::Translations;
 use sim_persistence::Error as FileError;
 use sim_replay::{Answer, Divergence, Journal, LOCALES, Recorder};
@@ -46,6 +46,7 @@ struct World {
     hold: InventoryId,
     machines: [MachineId; 2],
     battery: BatteryId,
+    recipes: [Recipe; 2],
     ore: ResourceId,
     plate: ResourceId,
 }
@@ -67,6 +68,11 @@ fn world() -> World {
     let recipe = catalog.recipe("space:roll").unwrap().clone();
     let machines = [(); 2].map(|()| engine.add_machine(recipe.clone(), dock, dock));
     engine.set_power_limit(Power::from_watts(1_500));
+    let melt = Recipe {
+        inputs: vec![(plate, 1)],
+        outputs: vec![(ore, 1)],
+        ..recipe.clone()
+    };
     let battery = engine.add_battery(Battery {
         capacity: Energy::from_joules(20_000),
         charge: Energy::from_joules(9_000),
@@ -91,6 +97,7 @@ fn world() -> World {
         hold,
         machines,
         battery,
+        recipes: [recipe, melt],
         ore,
         plate,
     }
@@ -134,7 +141,7 @@ fn play(world: &mut World, seed: u64, mut between: impl FnMut(&mut Recorder)) ->
                 Line::new(world.dock, world.ore, draw(8)),
                 Line::new(world.hold, world.plate, draw(4)),
             );
-            let command = match draw(12) {
+            let command = match draw(13) {
                 0 => Command::SetMachine(machine, draw(3) > 0),
                 1 => Command::SetPriority(machine, draw(3) as u32),
                 2 => Command::SetKeepInputs(machine, draw(2) == 0),
@@ -155,6 +162,12 @@ fn play(world: &mut World, seed: u64, mut between: impl FnMut(&mut Recorder)) ->
                     continue;
                 }
                 10 => Command::Maintain(machine),
+                11 => Command::SetRecipe {
+                    machine,
+                    recipe: world.recipes[draw(2) as usize].clone(),
+                    from: [world.dock, world.hold][draw(2) as usize],
+                    to: world.dock,
+                },
                 9 => Command::SetRecharge(world.battery, Power::from_milliwatts(draw(900_000))),
                 _ => Command::Transfer(Line::new(world.dock, world.plate, draw(3)), world.hold),
             };

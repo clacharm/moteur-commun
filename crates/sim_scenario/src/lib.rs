@@ -344,10 +344,11 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 8] = [
+        const ACTIONS: [&str; 9] = [
             "start",
             "stop",
             "maintain",
+            "recipe",
             "priority",
             "cycles",
             "keep_inputs",
@@ -362,6 +363,7 @@ impl Builder<'_> {
                 "start",
                 "stop",
                 "maintain",
+                "recipe",
                 "priority",
                 "cycles",
                 "keep_inputs",
@@ -382,6 +384,7 @@ impl Builder<'_> {
         let command = match chosen[..] {
             ["transfer"] => self.transfer(item),
             ["recharge"] => self.recharge(item),
+            ["recipe"] => self.change(item, engine),
             [name @ ("priority" | "cycles" | "keep_inputs")] => self.setting(item, name),
             ["maintain"] => {
                 let machine = self.find(item, "maintain", |builder| &builder.machines);
@@ -399,7 +402,7 @@ impl Builder<'_> {
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, maintain, priority, cycles, keep_inputs, recharge and transfer",
+                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None
@@ -448,6 +451,25 @@ impl Builder<'_> {
             u32::try_from(value).ok()
         });
         Some(Command::SetPriority(machine?, value?))
+    }
+
+    fn change(&mut self, item: Item<'_>, engine: &Engine) -> Option<Command> {
+        let path = &join(item.path, "recipe");
+        let item = self.details(item, "recipe", path)?;
+        self.reader
+            .only(item.table, path, &["machine", "recipe", "from", "to"]);
+        let machine = self.find(item, "machine", |builder| &builder.machines);
+        let recipe = self.recipe(item, "recipe");
+        let from = self.find(item, "from", |builder| &builder.places);
+        let to = self.find(item, "to", |builder| &builder.places);
+        let (recipe, from, to) = (recipe?, from?, to?);
+        self.stored(item, &recipe, from, to, engine);
+        Some(Command::SetRecipe {
+            machine: machine?,
+            recipe,
+            from,
+            to,
+        })
     }
 
     fn recharge(&mut self, item: Item<'_>) -> Option<Command> {

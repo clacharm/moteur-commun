@@ -59,6 +59,17 @@ pub enum Command {
     },
     /// Fixe la puissance de recharge d'une batterie. Nulle : la batterie est débranchée.
     SetRecharge(BatteryId, Power),
+    /// Change la recette et les lieux d'une machine. Le cycle en cours se termine.
+    SetRecipe {
+        /// Machine concernée.
+        machine: MachineId,
+        /// Recette des prochains cycles.
+        recipe: Recipe,
+        /// Lieu où prendre les entrées.
+        from: InventoryId,
+        /// Lieu où ranger les sorties.
+        to: InventoryId,
+    },
     /// Demande l'entretien d'une machine, après son cycle en cours.
     Maintain(MachineId),
     /// Déplace une quantité libre vers un autre lieu.
@@ -73,6 +84,7 @@ impl Command {
     pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         match self {
             Self::Transfer(line, _) => visit(&mut line.resource),
+            Self::SetRecipe { recipe, .. } => recipe.visit_resources(visit),
             Self::TransferAll(moves) => {
                 for (line, _) in moves {
                     visit(&mut line.resource);
@@ -118,6 +130,8 @@ pub enum Event {
     KeepInputsChanged(MachineId, bool),
     /// Le nombre de cycles encore à commencer a été fixé.
     CyclesChanged(MachineId, Option<u64>),
+    /// La recette d'une machine a changé, pour ses prochains cycles.
+    RecipeChanged(MachineId),
     /// La puissance de recharge d'une batterie a changé.
     RechargeChanged(BatteryId, Power),
     /// Un transfert demandé a été fait.
@@ -487,6 +501,7 @@ impl Engine {
             | Command::SetPriority(id, _)
             | Command::SetKeepInputs(id, _)
             | Command::Maintain(id)
+            | Command::SetRecipe { machine: id, .. }
             | Command::SetCycles { machine: id, .. }
                 if self.factory.status(id).is_none() =>
             {
@@ -594,6 +609,27 @@ impl Engine {
             .set_keep_inputs(id, keep)
             .ok_or(Error::UnknownMachine)?;
         self.changed |= changed;
+        Ok(())
+    }
+
+    /// Change la recette et les lieux d'une machine, pour ses prochains cycles : un
+    /// robot qui passe à un autre minerai reste la même machine, avec son usure, sa
+    /// batterie, son rang et son nombre de cycles. Le cycle en cours se termine comme
+    /// prévu. Pendant la simulation, préférer [`Command::SetRecipe`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse une machine inconnue.
+    pub fn set_recipe(
+        &mut self,
+        id: MachineId,
+        recipe: Recipe,
+        from: InventoryId,
+        to: InventoryId,
+    ) -> Result<(), Error> {
+        if !self.factory.set_recipe(id, recipe, from, to) {
+            return Err(Error::UnknownMachine);
+        }
+        self.changed = true;
         Ok(())
     }
 
@@ -748,6 +784,7 @@ impl Engine {
                     | Command::SetPriority(id, _)
                     | Command::SetKeepInputs(id, _)
                     | Command::Maintain(id)
+                    | Command::SetRecipe { machine: id, .. }
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
                 Action::Apply(Command::SetRecharge(id, _)) => self.battery(id).is_some(),
@@ -911,6 +948,17 @@ impl Engine {
                 if self.factory.set_cycles(machine, cycles) {
                     self.changed = true;
                     emit(self.now, Event::CyclesChanged(machine, cycles));
+                }
+            }
+            Command::SetRecipe {
+                machine,
+                recipe,
+                from,
+                to,
+            } => {
+                if self.factory.set_recipe(machine, recipe, from, to) {
+                    self.changed = true;
+                    emit(self.now, Event::RecipeChanged(machine));
                 }
             }
             Command::Maintain(id) => {

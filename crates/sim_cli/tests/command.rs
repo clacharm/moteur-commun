@@ -177,6 +177,9 @@ keep_inputs = { machine = "workshop:saw", value = true }
 [[commands]]
 at_seconds = 5
 keep_inputs = { machine = "workshop:saw", value = false }
+[[commands]]
+at_seconds = 5
+recipe = { machine = "workshop:saw", recipe = "workshop:make_product", from = "workshop:yard", to = "workshop:shelf" }
 "#;
     let scenario = folder.write("s.toml", &text);
     let (success, output, errors) =
@@ -188,6 +191,7 @@ keep_inputs = { machine = "workshop:saw", value = false }
         "3 s, workshop:saw : cycles sans fin",
         "4 s, workshop:saw : garde ses pièces en attendant",
         "5 s, workshop:saw : ne garde plus ses pièces",
+        "5 s, workshop:saw : nouvelle recette",
     ] {
         assert!(output.lines().any(|found| found == line), "{line}\n{output}");
     }
