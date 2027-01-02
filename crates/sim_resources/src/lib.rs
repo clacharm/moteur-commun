@@ -371,6 +371,32 @@ impl Stores {
         Ok(())
     }
 
+    /// Change la capacité d'un stock. Zéro ferme un stock vide : plus rien n'y entre.
+    ///
+    /// # Errors
+    /// Refuse un stock inconnu, ou une capacité trop petite pour ce qui s'y trouve ou y
+    /// est attendu.
+    pub fn set_capacity(
+        &mut self,
+        inventory: InventoryId,
+        resource: ResourceId,
+        capacity: u64,
+    ) -> Result<(), Refusal> {
+        let slot = (inventory, resource);
+        let balance = self.find(slot)?;
+        let held = balance.total + balance.promised;
+        if held > capacity {
+            return Err(Refusal::NotEnoughRoom {
+                needed: Line::new(inventory, resource, held),
+                room: capacity,
+            });
+        }
+        if let Some(balance) = self.slots.get_mut(&slot) {
+            balance.capacity = capacity;
+        }
+        Ok(())
+    }
+
     /// Donne à un lieu une place commune à toutes ses ressources, en plus de la
     /// capacité de chacune. Peut aussi changer cette place.
     ///

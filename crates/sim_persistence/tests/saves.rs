@@ -3,8 +3,8 @@
 
 use sim_content::Catalog;
 use sim_engine::{
-    Command, Engine, Event, Lot, Market, PriceStep, Prices, Random, Side, SimDuration, SimTime, Source,
-    Subject, SystemId, Trade,
+    Alarm, Command, Engine, Event, Lot, Market, PriceStep, Prices, Random, Side, SimDuration, SimTime,
+    Source, Subject, SystemId, Trade,
 };
 use sim_industry::{Battery, Circuit, CoolingStep, HeatLink, MachineId, Maintenance, Status};
 use sim_localization::Translations;
@@ -350,7 +350,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 14] {
+    for version in [0, 15] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -362,7 +362,7 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 13", "schema_version = 1")
+        .replace("schema_version = 14", "schema_version = 1")
         .replace("priority = 0\n", "")
         .replace("keep_inputs = false\n", "")
         .replace("spaces = []\n", "")
@@ -831,4 +831,95 @@ fn messages_on_their_way_are_saved() {
     let facts = |engine: &Engine, subject| engine.known(rival, subject).map(|known| known.facts);
     assert!(facts(&engine, stock).is_some());
     assert_eq!(facts(&moved, subject), facts(&engine, stock));
+}
+
+#[test]
+fn watched_levels_are_saved() {
+    let mut world = shop();
+    let wood = base().resource_id("shop:wood").unwrap();
+    let engine = &mut world.engine;
+    let battery = engine.add_battery(Battery {
+        capacity: Energy::from_joules(40_000),
+        charge: Energy::from_joules(40_000),
+        recharge: Power::from_watts(300).unwrap(),
+    });
+    engine.set_battery(world.machine, Some(battery)).unwrap();
+    let stock = |below| Alarm::Stock {
+        place: world.yard,
+        resource: wood,
+        below,
+    };
+    let alarm = engine.add_alarm(stock(97)).unwrap();
+    let below = Energy::from_joules(24_000);
+    let charge = engine.add_alarm(Alarm::Battery { battery, below }).unwrap();
+    for (second, command) in [
+        (25, Command::SetAlarm(alarm, stock(93))),
+        (
+            31,
+            Command::SetCapacity {
+                place: world.yard,
+                resource: wood,
+                capacity: 200,
+            },
+        ),
+        (
+            32,
+            Command::LimitSpace {
+                place: world.yard,
+                capacity: 150,
+            },
+        ),
+        (
+            33,
+            Command::SetBattery {
+                machine: world.machine,
+                battery: None,
+            },
+        ),
+        (
+            34,
+            Command::SetBatteryCapacity(battery, Energy::from_joules(30_000)),
+        ),
+    ] {
+        engine.submit(SimTime(second * SECOND), command).unwrap();
+    }
+    let mut resumed = reload(engine);
+    let (mut middle, mut signals) = (None, 0);
+    for second in 1..=80 {
+        let date = SimTime(second * SECOND);
+        let (mut expected, mut found) = (Log::new(), Log::new());
+        engine
+            .run_until(date, |at, event| expected.push((at, event)))
+            .unwrap();
+        resumed
+            .run_until(date, |at, event| found.push((at, event)))
+            .unwrap();
+        assert_eq!(found, expected);
+        signals += found
+            .iter()
+            .filter(|(_, event)| matches!(event, Event::LevelLow(..)))
+            .count();
+        resumed = reload(&resumed);
+        assert_eq!(resumed, *engine, "{second}");
+        if second == 22 {
+            middle = Some((save(engine, &base(), "").unwrap(), engine.clone()));
+        }
+    }
+    assert!(signals >= 4, "{signals}");
+    let (text, engine) = middle.unwrap();
+    assert!(engine.alarm(alarm).unwrap().low && !engine.alarm(charge).unwrap().low);
+    for (old, new) in [("low = true", "low = false"), ("below = 97", "below = 90")] {
+        assert!(text.contains(old), "{old}\n{text}");
+        assert!(
+            matches!(load(&text.replace(old, new), &base()), Err(Error::Invalid(_))),
+            "{old} -> {new} was accepted"
+        );
+    }
+    // Un autre catalogue change les numéros : le seuil suit sa ressource.
+    let larger = catalog("schema_version = 1\n[[resources]]\nid = \"shop:axle\"\nunit = \"piece\"");
+    let moved = load(&text, &larger).unwrap().engine;
+    let Alarm::Stock { resource, .. } = moved.alarm(alarm).unwrap().alarm else {
+        panic!("a stock is expected");
+    };
+    assert_eq!(Some(resource), larger.resource_id("shop:wood"));
 }

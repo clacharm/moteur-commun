@@ -15,6 +15,7 @@ use sim_resources::ResourceId;
 
 /// Version du format des sauvegardes. Les versions précédentes restent lisibles.
 ///
+/// - 14 : seuils surveillés, commandes de capacité et de batterie.
 /// - 13 : observateurs et observations.
 /// - 12 : marchés.
 /// - 11 : recharges sur la puissance commune, commande de puissance.
@@ -28,7 +29,7 @@ use sim_resources::ResourceId;
 /// - 3 : place commune des lieux.
 /// - 2 : priorité des machines, commandes de priorité et de nombre de cycles.
 /// - 1 : premier format.
-pub const SCHEMA_VERSION: u64 = 13;
+pub const SCHEMA_VERSION: u64 = 14;
 
 /// Fichiers de langue des erreurs, à joindre à ceux de l'application.
 pub const LOCALES: &[&str] = &[

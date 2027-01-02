@@ -15,12 +15,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sim_content::Catalog;
 use sim_engine::{
-    AppointmentId, Command, Engine, Error, Event, Market, MarketId, ObserverId, Sequence, SimDuration,
-    SimTime, Subject,
+    Alarm, AlarmId, AppointmentId, Command, Engine, Error, Event, Market, MarketId, ObserverId, Sequence,
+    SimDuration, SimTime, Subject,
 };
 use sim_industry::{Battery, BatteryId, Circuit, CircuitId, HeatLink, MachineId, Maintenance, Recipe};
 use sim_persistence::Error as FileError;
 use sim_resources::{InventoryId, Refusal, ResourceId};
+use sim_units::Energy;
 use trace::Trace;
 
 /// Version du format des journaux. Le départ suit le format des sauvegardes.
@@ -83,6 +84,15 @@ pub enum Request {
         /// Place prise par une unité.
         size: u64,
     },
+    /// Voir [`Recorder::set_capacity`].
+    SetCapacity {
+        /// Lieu concerné.
+        inventory: InventoryId,
+        /// Ressource concernée.
+        resource: ResourceId,
+        /// Nouvelle capacité.
+        capacity: u64,
+    },
     /// Voir [`Recorder::add_machine`].
     AddMachine {
         /// Recette de la machine.
@@ -108,6 +118,12 @@ pub enum Request {
         /// Rang de la recharge, ou `None` : sa propre source.
         priority: Option<u32>,
     },
+    /// Voir [`Recorder::set_battery_capacity`].
+    SetBatteryCapacity(BatteryId, Energy),
+    /// Voir [`Recorder::add_alarm`].
+    AddAlarm(Alarm),
+    /// Voir [`Recorder::set_alarm`].
+    SetAlarm(AlarmId, Alarm),
     /// Voir [`Recorder::add_observer`].
     AddObserver,
     /// Voir [`Recorder::observe`].
@@ -162,7 +178,10 @@ impl Request {
     fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         match self {
             Self::Submit { command, .. } => command.visit_resources(visit),
-            Self::Open { resource, .. } | Self::SetUnitSpace { resource, .. } => visit(resource),
+            Self::Open { resource, .. }
+            | Self::SetUnitSpace { resource, .. }
+            | Self::SetCapacity { resource, .. } => visit(resource),
+            Self::AddAlarm(alarm) | Self::SetAlarm(_, alarm) => alarm.visit_resources(visit),
             Self::AddMachine { recipe, .. } => recipe.visit_resources(visit),
             Self::Observe { subject, .. } => subject.visit_resources(visit),
             Self::AddMarket(market) => {
@@ -181,6 +200,7 @@ impl Request {
             | Self::AddObserver
             | Self::LimitSpace { .. }
             | Self::AddBattery(_)
+            | Self::SetBatteryCapacity(..)
             | Self::SetBattery { .. }
             | Self::SetRechargePriority { .. }
             | Self::AddCircuit(_)
@@ -214,6 +234,8 @@ pub enum Answer {
     BatteryAdded(BatteryId),
     /// Circuit thermique ajouté.
     CircuitAdded(CircuitId),
+    /// Seuil surveillé ajouté.
+    AlarmAdded(AlarmId),
     /// Observateur ajouté.
     ObserverAdded(ObserverId),
     /// Marché ajouté.
@@ -670,6 +692,24 @@ impl Recorder {
         })
     }
 
+    /// Change aussitôt la capacité d'un stock. Voir
+    /// [`Stores::set_capacity`](sim_resources::Stores::set_capacity).
+    ///
+    /// # Errors
+    /// Comme cette fonction. Le refus est noté aussi.
+    pub fn set_capacity(
+        &mut self,
+        inventory: InventoryId,
+        resource: ResourceId,
+        capacity: u64,
+    ) -> Result<(), Refusal> {
+        self.change_stores(Request::SetCapacity {
+            inventory,
+            resource,
+            capacity,
+        })
+    }
+
     /// Ajoute une machine en service. Elle démarre à la prochaine avance, à la date
     /// courante : la régler avant. Voir [`Engine::add_machine`].
     pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId {
@@ -700,6 +740,35 @@ impl Recorder {
     /// Comme [`Engine::set_recharge_priority`]. Le refus est noté aussi.
     pub fn set_recharge_priority(&mut self, battery: BatteryId, priority: Option<u32>) -> Result<(), Error> {
         self.change(Request::SetRechargePriority { battery, priority })
+    }
+
+    /// Change aussitôt la capacité d'une batterie. Voir [`Engine::set_battery_capacity`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_battery_capacity`]. Le refus est noté aussi.
+    pub fn set_battery_capacity(&mut self, battery: BatteryId, capacity: Energy) -> Result<(), Error> {
+        self.change(Request::SetBatteryCapacity(battery, capacity))
+    }
+
+    /// Surveille un stock ou une batterie. Voir [`Engine::add_alarm`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::add_alarm`]. Le refus est noté aussi.
+    pub fn add_alarm(&mut self, alarm: Alarm) -> Result<AlarmId, Error> {
+        let answer = self.engine.add_alarm(alarm);
+        self.note(
+            Request::AddAlarm(alarm),
+            answer.map_or_else(Answer::Refused, Answer::AlarmAdded),
+        );
+        answer
+    }
+
+    /// Remplace aussitôt un seuil. Voir [`Engine::set_alarm`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_alarm`]. Le refus est noté aussi.
+    pub fn set_alarm(&mut self, id: AlarmId, alarm: Alarm) -> Result<(), Error> {
+        self.change(Request::SetAlarm(id, alarm))
     }
 
     /// Ajoute un observateur. Voir [`Engine::add_observer`].
@@ -939,6 +1008,14 @@ fn answer(engine: &mut Engine, request: &Request) -> Answer {
             engine.stores_mut().set_unit_space(*inventory, *resource, *size),
             Answer::StockRefused,
         ),
+        Request::SetCapacity {
+            inventory,
+            resource,
+            capacity,
+        } => done(
+            engine.stores_mut().set_capacity(*inventory, *resource, *capacity),
+            Answer::StockRefused,
+        ),
         Request::AddMachine { recipe, from, to } => {
             Answer::MachineAdded(engine.add_machine(recipe.clone(), *from, *to))
         }
@@ -949,6 +1026,13 @@ fn answer(engine: &mut Engine, request: &Request) -> Answer {
         Request::SetRechargePriority { battery, priority } => {
             done(engine.set_recharge_priority(*battery, *priority), Answer::Refused)
         }
+        Request::SetBatteryCapacity(battery, capacity) => {
+            done(engine.set_battery_capacity(*battery, *capacity), Answer::Refused)
+        }
+        Request::AddAlarm(alarm) => engine
+            .add_alarm(*alarm)
+            .map_or_else(Answer::Refused, Answer::AlarmAdded),
+        Request::SetAlarm(id, alarm) => done(engine.set_alarm(*id, *alarm), Answer::Refused),
         Request::AddObserver => Answer::ObserverAdded(engine.add_observer()),
         Request::Observe {
             observer,

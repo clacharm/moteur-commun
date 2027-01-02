@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use sim_content::reader::{Reader, is_key, join};
 use sim_content::{Catalog, Diagnostic, Problem};
 use sim_engine::{
-    Command, Engine, Error, Lot, Market, MarketId, ObserverId, PriceStep, Prices, Random, Side, SimDuration,
-    SimTime, Source, SourceId, Subject, Trade,
+    Alarm, AlarmId, Command, Engine, Error, Lot, Market, MarketId, ObserverId, PriceStep, Prices, Random,
+    Side, SimDuration, SimTime, Source, SourceId, Subject, Trade,
 };
 use sim_industry::{
     Battery, BatteryId, Circuit, CircuitId, CoolingStep, HeatLink, MachineId, Maintenance, Recipe, is_cooling,
@@ -53,6 +53,9 @@ pub struct Names {
     /// Observateurs. Absents des noms enregistrés avant leur arrivée.
     #[serde(default)]
     pub observers: BTreeMap<String, ObserverId>,
+    /// Seuils surveillés. Absents des noms enregistrés avant leur arrivée.
+    #[serde(default)]
+    pub alarms: BTreeMap<String, AlarmId>,
 }
 
 /// Scénario vérifié. Pour rejouer depuis le début, copier son moteur.
@@ -62,7 +65,8 @@ pub struct Scenario {
     pub key: String,
     /// Simulation à la date 0, prête à avancer.
     pub engine: Engine,
-    /// Noms des lieux, des machines, des batteries, des circuits, des sources, des marchés et des observateurs.
+    /// Noms des lieux, des machines, des batteries, des circuits, des sources, des marchés,
+    /// des observateurs et des seuils surveillés.
     pub names: Names,
 }
 
@@ -83,6 +87,7 @@ impl Scenario {
             sources: BTreeMap::new(),
             markets: BTreeMap::new(),
             observers: BTreeMap::new(),
+            alarms: BTreeMap::new(),
         }
         .scenario();
         match scenario {
@@ -115,6 +120,7 @@ struct Builder<'a> {
     sources: BTreeMap<String, (usize, Option<SourceId>)>,
     markets: BTreeMap<String, (usize, Option<MarketId>)>,
     observers: BTreeMap<String, (usize, Option<ObserverId>)>,
+    alarms: BTreeMap<String, (usize, Option<AlarmId>)>,
 }
 
 impl Builder<'_> {
@@ -141,6 +147,7 @@ impl Builder<'_> {
                 "sources",
                 "markets",
                 "observers",
+                "alarms",
                 "commands",
             ],
         );
@@ -187,6 +194,24 @@ impl Builder<'_> {
                 self.declare(item, &key, |builder| &mut builder.observers, id);
             }
         }
+        for (at, path, table) in self.reader.tables(&root, "", "alarms") {
+            let item = Item {
+                table,
+                at,
+                path: &path,
+            };
+            let key = self.key(item, "id");
+            let id = self.alarm(item, "id").and_then(|alarm| {
+                let id = engine.add_alarm(alarm).ok();
+                if id.is_none() {
+                    self.expected(item, "resource", "an inventory that accepts this resource");
+                }
+                id
+            });
+            if let Some(key) = key {
+                self.declare(item, &key, |builder| &mut builder.alarms, id);
+            }
+        }
         for (at, path, table) in self.reader.tables(&root, "", "commands") {
             let path = &path;
             self.command(Item { table, at, path }, &mut engine);
@@ -202,6 +227,7 @@ impl Builder<'_> {
                 sources: known(self.sources),
                 markets: known(self.markets),
                 observers: known(self.observers),
+                alarms: known(self.alarms),
             },
         })
     }
@@ -510,6 +536,64 @@ impl Builder<'_> {
         (steps.len() == tables.len()).then_some(steps)
     }
 
+    /// Une batterie avec `below_j`, ou une ressource dans un lieu avec `below`. Le champ
+    /// `name` désigne le seuil lui-même.
+    fn alarm(&mut self, item: Item<'_>, name: &str) -> Option<Alarm> {
+        let Item { table, at, path } = item;
+        let has = |name| table.contains_key(name);
+        match (has("battery"), has("inventory") || has("resource")) {
+            (true, false) => {
+                self.reader.only(table, path, &[name, "battery", "below_j"]);
+                let battery = self.find(item, "battery", |builder| &builder.batteries);
+                let joules = |value| Some(Energy::from_joules(value));
+                let below = self.reader.number(table, at, path, "below_j", joules);
+                Some(Alarm::Battery {
+                    battery: battery?,
+                    below: below?,
+                })
+            }
+            (false, true) => {
+                self.reader
+                    .only(table, path, &[name, "inventory", "resource", "below"]);
+                let place = self.find(item, "inventory", |builder| &builder.places);
+                let resource = self.resource(item);
+                let below = self.reader.number(table, at, path, "below", Some);
+                Some(Alarm::Stock {
+                    place: place?,
+                    resource: resource?,
+                    below: below?,
+                })
+            }
+            _ => {
+                let expected = Problem::Expected("one battery, or one resource in one inventory");
+                self.reader.report(at, path, expected);
+                None
+            }
+        }
+    }
+
+    /// Sans `resource`, la capacité est la place commune du lieu.
+    fn capacity(&mut self, item: Item<'_>) -> Option<Command> {
+        let path = &join(item.path, "capacity");
+        let item = self.details(item, "capacity", path)?;
+        self.reader
+            .only(item.table, path, &["inventory", "resource", "value"]);
+        let place = self.find(item, "inventory", |builder| &builder.places);
+        let capacity = self.reader.number(item.table, item.at, path, "value", Some);
+        if !item.table.contains_key("resource") {
+            return Some(Command::LimitSpace {
+                place: place?,
+                capacity: capacity?,
+            });
+        }
+        let resource = self.resource(item);
+        Some(Command::SetCapacity {
+            place: place?,
+            resource: resource?,
+            capacity: capacity?,
+        })
+    }
+
     /// Le sujet est un marché, une machine, ou une ressource dans un lieu. Sans
     /// `delay_seconds`, l'observation est reçue aussitôt.
     fn observe(&mut self, item: Item<'_>) -> Option<Command> {
@@ -755,7 +839,7 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 18] = [
+        const ACTIONS: [&str; 22] = [
             "start",
             "stop",
             "maintain",
@@ -773,6 +857,10 @@ impl Builder<'_> {
             "buy",
             "prices",
             "observe",
+            "battery",
+            "battery_capacity",
+            "capacity",
+            "alarm",
             "transfer",
         ];
         self.reader.only(
@@ -797,6 +885,10 @@ impl Builder<'_> {
                 "buy",
                 "prices",
                 "observe",
+                "battery",
+                "battery_capacity",
+                "capacity",
+                "alarm",
                 "transfer",
             ],
         );
@@ -867,6 +959,44 @@ impl Builder<'_> {
             }
             [name @ ("sell" | "buy")] => self.trade(item, name),
             ["observe"] => self.observe(item),
+            ["capacity"] => self.capacity(item),
+            ["battery"] => {
+                let path = &join(item.path, "battery");
+                self.details(item, "battery", path).and_then(|item| {
+                    self.reader.only(item.table, path, &["machine", "battery"]);
+                    let machine = self.find(item, "machine", |builder| &builder.machines);
+                    // Sans `battery`, la machine revient à l'alimentation commune.
+                    let battery = if item.table.contains_key("battery") {
+                        Some(self.find(item, "battery", |builder| &builder.batteries)?)
+                    } else {
+                        None
+                    };
+                    Some(Command::SetBattery {
+                        machine: machine?,
+                        battery,
+                    })
+                })
+            }
+            ["battery_capacity"] => {
+                let path = &join(item.path, "battery_capacity");
+                self.details(item, "battery_capacity", path).and_then(|item| {
+                    self.reader.only(item.table, path, &["battery", "capacity_j"]);
+                    let battery = self.find(item, "battery", |builder| &builder.batteries);
+                    let joules = |value| Some(Energy::from_joules(value));
+                    let capacity = self
+                        .reader
+                        .number(item.table, item.at, path, "capacity_j", joules);
+                    Some(Command::SetBatteryCapacity(battery?, capacity?))
+                })
+            }
+            ["alarm"] => {
+                let path = &join(item.path, "alarm");
+                self.details(item, "alarm", path).and_then(|item| {
+                    let id = self.find(item, "alarm", |builder| &builder.alarms);
+                    let alarm = self.alarm(item, "alarm");
+                    Some(Command::SetAlarm(id?, alarm?))
+                })
+            }
             ["prices"] => {
                 let path = &join(item.path, "prices");
                 self.details(item, "prices", path).and_then(|item| {
@@ -897,7 +1027,7 @@ impl Builder<'_> {
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices, observe and transfer",
+                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices, observe, battery, battery_capacity, capacity, alarm and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None
