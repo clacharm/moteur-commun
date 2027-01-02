@@ -4,7 +4,7 @@
 use std::fmt::Display;
 
 use sim_content::{Catalog, Diagnostic, Problem};
-use sim_engine::{Engine, Event, Shortfall, Side, SimDuration, SimTime};
+use sim_engine::{Engine, Event, Shortfall, Side, SimDuration, SimTime, Subject};
 use sim_industry::{Blocked, Status};
 use sim_localization::Translations;
 use sim_resources::Refusal;
@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices, observe and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -942,4 +942,66 @@ fn mistakes_in_a_market_are_located() {
     // Un client ne commerce pas avec son propre lieu.
     let own = text.replace("from = \"workshop:ship\"", "from = \"workshop:dock\"");
     assert_eq!(errors(&own).len(), 1);
+}
+
+#[test]
+fn an_observer_is_described_in_a_file() {
+    let text = format!("{REFERENCE}{MARKET}")
+        + r#"
+[[observers]]
+id = "workshop:captain"
+
+[[commands]]
+at_seconds = 1
+observe = { observer = "workshop:captain", market = "workshop:exchange", delay_seconds = 5 }
+
+[[commands]]
+at_seconds = 4
+observe = { observer = "workshop:captain", machine = "workshop:saw", delay_seconds = 0 }
+
+[[commands]]
+at_seconds = 4
+observe = { observer = "workshop:captain", inventory = "workshop:dock", resource = "workshop:wood" }
+"#;
+    let mut scenario = load(&text);
+    let captain = scenario.names.observers["workshop:captain"];
+    run(&mut scenario.engine, 5);
+    assert_eq!(scenario.engine.observations(captain).count(), 2);
+    run(&mut scenario.engine, 6);
+    let market = Subject::Market(scenario.names.markets["workshop:exchange"]);
+    let known = scenario.engine.known(captain, market).unwrap();
+    assert_eq!(
+        (known.sent, known.received),
+        (SimTime(SECOND), SimTime(6 * SECOND))
+    );
+    let one = "commands[3].observe: expected one market, one machine, or one resource in one inventory";
+    for (old, new, expected) in [
+        ("market = \"workshop:exchange\", delay", "delay", one),
+        (
+            "market = \"workshop:exchange\", delay",
+            "market = \"workshop:exchange\", machine = \"workshop:saw\", delay",
+            one,
+        ),
+        (
+            "delay_seconds = 5",
+            "delay_seconds = -5",
+            "commands[3].observe.delay_seconds: expected a whole number within limits",
+        ),
+        (
+            "inventory = \"workshop:dock\", resource = \"workshop:wood\" }",
+            "inventory = \"workshop:dock\" }",
+            "commands[5].observe.resource: missing field",
+        ),
+    ] {
+        assert!(text.contains(old), "{old}");
+        let found = errors(&text.replace(old, new));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with(expected), "{found:?}");
+    }
+    // Un stock que ce lieu n'accepte pas est refusé par le moteur.
+    let absent = text.replace(
+        "inventory = \"workshop:dock\", resource = \"workshop:wood\" }",
+        "inventory = \"workshop:shelf\", resource = \"workshop:wood\" }",
+    );
+    assert_eq!(errors(&absent).len(), 1);
 }

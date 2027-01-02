@@ -7,7 +7,7 @@ use std::time::Duration;
 use sim_content::Catalog;
 use sim_engine::{
     AppointmentId, Command, Engine, Error, Event, Lot, Market, PriceStep, Prices, Random, Side, SimDuration,
-    SimTime, Source, SourceId, SystemId, Trade,
+    SimTime, Source, SourceId, Subject, SystemId, Trade,
 };
 use sim_industry::{Battery, BatteryId, Circuit, CoolingStep, HeatLink, MachineId, Maintenance, Recipe};
 use sim_localization::Translations;
@@ -933,4 +933,43 @@ fn a_market_is_replayed() {
     let (engine, events) = replayed(&reload(recorder.journal()));
     assert_eq!(events, log);
     assert_eq!(engine, *recorder.engine());
+}
+
+#[test]
+fn observations_are_replayed() {
+    let mut world = world();
+    let mut log = Log::new();
+    run(&mut world.recorder, 20, &mut log);
+    let recorder = &mut world.recorder;
+    let captain = recorder.add_observer();
+    let stock = Subject::Stock {
+        place: world.dock,
+        resource: world.ore,
+    };
+    let unknown = Subject::Stock {
+        place: recorder.add_inventory().unwrap(),
+        resource: world.ore,
+    };
+    assert_eq!(recorder.observe(captain, unknown, None), Err(Error::UnknownStock));
+    recorder
+        .observe(captain, stock, SimDuration::from_secs(30))
+        .unwrap();
+    for subject in [stock, Subject::Machine(world.machines[0])] {
+        let command = Command::Observe {
+            observer: captain,
+            subject,
+            delay: SimDuration::from_secs(7),
+        };
+        recorder.submit(seconds(25), command).unwrap();
+    }
+    run(recorder, 40, &mut log);
+    // Un message est encore en route quand la partie est enregistrée.
+    let (engine, events) = replayed(&reload(recorder.journal()));
+    assert_eq!(events, log);
+    assert_eq!(engine, *recorder.engine());
+    assert_eq!(engine.known(captain, stock).unwrap().sent, seconds(25));
+    run(recorder, 60, &mut log);
+    let (engine, events) = replayed(recorder.journal());
+    assert_eq!(events, log);
+    assert_eq!(engine.observations(captain).count(), 2);
 }

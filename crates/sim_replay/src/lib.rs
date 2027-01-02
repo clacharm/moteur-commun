@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sim_content::Catalog;
-use sim_engine::{AppointmentId, Command, Engine, Error, Event, Market, MarketId, Sequence, SimTime};
+use sim_engine::{
+    AppointmentId, Command, Engine, Error, Event, Market, MarketId, ObserverId, Sequence, SimDuration,
+    SimTime, Subject,
+};
 use sim_industry::{Battery, BatteryId, Circuit, CircuitId, HeatLink, MachineId, Maintenance, Recipe};
 use sim_persistence::Error as FileError;
 use sim_resources::{InventoryId, Refusal, ResourceId};
@@ -105,6 +108,17 @@ pub enum Request {
         /// Rang de la recharge, ou `None` : sa propre source.
         priority: Option<u32>,
     },
+    /// Voir [`Recorder::add_observer`].
+    AddObserver,
+    /// Voir [`Recorder::observe`].
+    Observe {
+        /// Destinataire.
+        observer: ObserverId,
+        /// Sujet observé.
+        subject: Subject,
+        /// Durée du voyage.
+        delay: Option<SimDuration>,
+    },
     /// Voir [`Recorder::add_market`].
     AddMarket(Market),
     /// Voir [`Recorder::add_circuit`].
@@ -150,6 +164,7 @@ impl Request {
             Self::Submit { command, .. } => command.visit_resources(visit),
             Self::Open { resource, .. } | Self::SetUnitSpace { resource, .. } => visit(resource),
             Self::AddMachine { recipe, .. } => recipe.visit_resources(visit),
+            Self::Observe { subject, .. } => subject.visit_resources(visit),
             Self::AddMarket(market) => {
                 visit(&mut market.resource);
                 visit(&mut market.money);
@@ -163,6 +178,7 @@ impl Request {
             | Self::Cancel(_)
             | Self::Advance
             | Self::AddInventory
+            | Self::AddObserver
             | Self::LimitSpace { .. }
             | Self::AddBattery(_)
             | Self::SetBattery { .. }
@@ -198,6 +214,8 @@ pub enum Answer {
     BatteryAdded(BatteryId),
     /// Circuit thermique ajouté.
     CircuitAdded(CircuitId),
+    /// Observateur ajouté.
+    ObserverAdded(ObserverId),
     /// Marché ajouté.
     MarketAdded(MarketId),
     /// Demande refusée par les stocks. Rien n'a changé.
@@ -684,6 +702,33 @@ impl Recorder {
         self.change(Request::SetRechargePriority { battery, priority })
     }
 
+    /// Ajoute un observateur. Voir [`Engine::add_observer`].
+    pub fn add_observer(&mut self) -> ObserverId {
+        let id = self.engine.add_observer();
+        self.note(Request::AddObserver, Answer::ObserverAdded(id));
+        id
+    }
+
+    /// Observe un sujet à la date courante. Voir [`Engine::observe`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::observe`]. Le refus est noté aussi.
+    pub fn observe(
+        &mut self,
+        observer: ObserverId,
+        subject: Subject,
+        delay: Option<SimDuration>,
+    ) -> Result<(), Error> {
+        let answer = self.engine.observe(observer, subject, delay);
+        let request = Request::Observe {
+            observer,
+            subject,
+            delay,
+        };
+        self.note(request, answer.map_or_else(Answer::Refused, |()| Answer::Done));
+        answer
+    }
+
     /// Ajoute un marché. Voir [`Engine::add_market`].
     ///
     /// # Errors
@@ -904,6 +949,14 @@ fn answer(engine: &mut Engine, request: &Request) -> Answer {
         Request::SetRechargePriority { battery, priority } => {
             done(engine.set_recharge_priority(*battery, *priority), Answer::Refused)
         }
+        Request::AddObserver => Answer::ObserverAdded(engine.add_observer()),
+        Request::Observe {
+            observer,
+            subject,
+            delay,
+        } => engine
+            .observe(*observer, *subject, *delay)
+            .map_or_else(Answer::Refused, |()| Answer::Done),
         Request::AddMarket(market) => engine
             .add_market(market.clone())
             .map_or_else(Answer::Refused, Answer::MarketAdded),

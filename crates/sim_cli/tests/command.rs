@@ -552,6 +552,17 @@ sell = { market = "workshop:exchange", quantity = 2, from = "workshop:ship", pur
 [[commands]]
 at_seconds = 2
 sell = { market = "workshop:exchange", quantity = 20, from = "workshop:ship", purse = "workshop:ship" }
+[[observers]]
+id = "workshop:captain"
+[[commands]]
+at_seconds = 1
+observe = { observer = "workshop:captain", market = "workshop:exchange", delay_seconds = 2 }
+[[commands]]
+at_seconds = 2
+observe = { observer = "workshop:captain", inventory = "workshop:dock", resource = "workshop:wood" }
+[[commands]]
+at_seconds = 4
+observe = { observer = "workshop:captain", machine = "workshop:saw" }
 [[commands]]
 at_seconds = 3
 prices = { market = "workshop:exchange", buys = [{ price = 4 }] }
@@ -564,6 +575,10 @@ prices = { market = "workshop:exchange", buys = [{ price = 4 }] }
         "1 s, échange : 2 pour 40",
         "2 s, échange : 10 pour 200, plus de place",
         "3 s, workshop:exchange : nouveaux prix",
+        "3 s, workshop:captain reçoit l’état de 1 s : workshop:exchange, stock 10, achète à 20, vend à aucun prix",
+        "  workshop:captain, vu à 1 s : workshop:exchange, stock 10, achète à 20, vend à aucun prix",
+        "  workshop:captain, vu à 2 s : workshop:dock, workshop:wood : 20",
+        "  workshop:captain, vu à 4 s : workshop:saw : cycle en cours, fin à 10 s",
         "  workshop:exchange : achète à 4, vend à aucun prix, par lot de 1",
     ] {
         assert!(output.lines().any(|found| found == line), "{line}\n{output}");

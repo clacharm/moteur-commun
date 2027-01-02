@@ -1,7 +1,7 @@
 //! Empreinte des événements d'une partie.
 
 use serde::{Deserialize, Serialize};
-use sim_engine::{Event, SimTime};
+use sim_engine::{Event, Facts, SimTime, Subject};
 
 /// Événements par groupe. Changer ce nombre change le format des journaux.
 const GROUP: u64 = 256;
@@ -100,6 +100,17 @@ fn describe(event: Event) -> (u64, u64, u64) {
             (29, sequence.number(), mix(mix(quote.amount, quote.total), reason))
         }
         Event::PricesChanged(id) => (30, id.number(), 0),
+        // Sans numéro de ressource : il change avec le catalogue.
+        Event::Observed { observation, latest } => {
+            let facts = match (observation.subject, observation.facts) {
+                (Subject::Market(id), Facts::Market(view)) => mix(mix(id.number(), view.stock), view.money),
+                (Subject::Machine(id), _) => mix(2, id.number()),
+                (_, Facts::Stock { total, free, .. }) => mix(mix(3, total), free),
+                _ => 0,
+            };
+            let detail = mix(mix(observation.sent.0, facts), latest.into());
+            (31, observation.observer.number(), detail)
+        }
     }
 }
 
