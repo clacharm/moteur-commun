@@ -25,6 +25,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Do something once, at a given date | `Engine::schedule`, then react to `Event::Due` |
 | Store things, reserve them, move them | `resources::Stores`, or `Engine::stores_mut` |
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
+| Run machines on a battery | `industry::Battery` and `Engine::set_battery` |
 | Save a game and load it again | `persistence::{save, load, write_file}` |
 | Record a game and replay it | `replay::{Recorder, Journal}` |
 | Describe resources and recipes in files | `content::Catalog` |
@@ -312,6 +313,60 @@ engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap()
 - To share one tool or one worker between machines, make it a resource: each recipe takes 1 and gives 1 back. Give it a capacity of one more than the number you own, because the tool is still there while its return is promised.
 - `set_energy_budget` limits the total energy since the start. A cycle starts only if the whole cycle fits. `power_used` gives the power taken now.
 
+### Batteries
+
+A machine, or a group of machines, can run on a battery instead of the common supply: a robot away from its ship, for example.
+
+```rust
+use simwright::engine::{Command, Engine, Event, SimDuration, SimTime};
+use simwright::industry::{Battery, Blocked, Recipe, Status};
+use simwright::resources::ResourceId;
+use simwright::units::{Energy, Power};
+
+const SECOND: u64 = 1_000_000_000;
+let ore = ResourceId(1);
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let hold = engine.stores_mut().add_inventory().unwrap();
+engine.stores_mut().open(hold, ore, 100, 0).unwrap();
+let dig = Recipe {
+    inputs: vec![],
+    outputs: vec![(ore, 1)],
+    duration: SimDuration::from_secs(10).unwrap(),
+    power: Power::from_watts(100).unwrap(), // 1,000 J for each cycle
+};
+let robot = engine.add_machine(dig, hold, hold);
+let battery = engine.add_battery(Battery {
+    capacity: Energy::from_joules(2_500),
+    charge: Energy::from_joules(2_500),
+    recharge: Power::default(), // not plugged in
+});
+engine.set_battery(robot, Some(battery)).unwrap(); // `None`: back to the common supply
+
+// Two cycles, then 500 J are left: not enough for a third one.
+engine.run_until(SimTime(30 * SECOND), |_, _| {}).unwrap();
+assert!(matches!(engine.machine(robot), Some(Status::Blocked(Blocked::Battery { .. }))));
+assert_eq!(engine.battery(battery).unwrap().charge, Energy::from_joules(500));
+
+// Plugged in at 40 s with 50 W, it has the missing 500 J at 50 s, and starts by itself.
+let plug = Command::SetRecharge(battery, Power::from_watts(50).unwrap());
+engine.submit(SimTime(40 * SECOND), plug).unwrap();
+let mut started = None;
+engine.run_until(SimTime(55 * SECOND), |at, event| {
+    if event == Event::Started(robot) {
+        started = Some(at);
+    }
+}).unwrap();
+assert_eq!(started, Some(SimTime(50 * SECOND)));
+```
+
+- A cycle starts only if the battery already holds all its energy, so a machine never runs dry during a cycle. The energy that a recharge would bring during the cycle does not count. A cycle larger than the battery never starts.
+- `battery` gives the capacity, the charge, the part reserved by the cycles in progress and the recharge power; `free()` gives what is left for new cycles. The values are exact at any date, and `Power::time_for` gives the time needed to supply an energy.
+- `Command::SetRecharge` is dated and answers with `Event::RechargeChanged`. A power of zero unplugs the battery. `set_recharge` does the same between two runs. A battery can recharge while its machines work, and a full one takes no more than it gives.
+- A machine on a battery does not depend on `set_power_limit` or `set_energy_budget`, and `power_used` and `energy_used` do not count it.
+- **The recharge is not taken from the common power.** If one reactor feeds both machines and batteries, share its power yourself: lower `set_power_limit` by what you give to the batteries.
+- Machines that share a battery start by priority, as usual, but nothing is kept for a machine that waits: small cycles may keep a larger one waiting. Give each robot its own battery to avoid this.
+- `set_battery` applies to the next cycles. A cycle in progress keeps its source.
+
 ## Describe the start in a file
 
 A scenario lists the stocks, the machines and the dated commands of a start. It uses the keys of a catalogue. Loading it gives an engine at date 0.
@@ -366,9 +421,10 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }` or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
-- Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority` and `keep_inputs` for a machine, `quantity` for a stock (0 by default).
+- Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
+- A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). A machine uses it with `battery = "<battery>"`.
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.
@@ -409,7 +465,7 @@ assert!(matches!(load(&saved[..saved.len() / 2], &catalog), Err(Error::Invalid(_
 - To write the file, use `write_file(path, &text)`: if it fails, the previous save is still there. Read it yourself with `std::fs::read_to_string`.
 - Every resource in use must be in the catalogue. The save keeps the keys, so you can add resources later. Removing or renaming one that is in use, or changing its unit, is refused with its key.
 - Machines keep the recipe they had when you saved, even if the file of recipes has changed.
-- `MachineId`, `InventoryId`, `AppointmentId` and the other identifiers stay valid. For a log or a label, `number` gives the rank of a machine, an appointment or a command. They implement the `serde` traits, so you can store them in your own state.
+- `MachineId`, `InventoryId`, `AppointmentId` and the other identifiers stay valid. For a log or a label, `number` gives the rank of a machine, a battery, an appointment or a command. They implement the `serde` traits, so you can store them in your own state.
 - Saves made by an earlier version of the engine still load. A save from a later version is refused with `Error::Version`.
 - Events are not kept. To find them again, [record the requests and replay them](#record-and-replay).
 - To keep a state in memory only, clone the engine. `resources` lists the resources in use, and `renumber_resources` changes their identifiers; `load` already does it for you. `visit_resources` is the same tool for `Stores`, `Refusal` and `Command`.

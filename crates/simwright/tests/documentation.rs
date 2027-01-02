@@ -98,14 +98,23 @@ fn signatures(source: &str) -> String {
 /// Code d'une bibliothèque : la racine, puis ses modules publics avec leur nom.
 fn sources(name: &str) -> Vec<(Option<String>, String)> {
     let folder = root().join(format!("crates/{name}/src"));
-    let source = fs::read_to_string(folder.join("lib.rs")).unwrap();
+    let read = |module: &str| fs::read_to_string(folder.join(format!("{module}.rs"))).unwrap();
+    let mut source = read("lib");
+    // Un module privé dont les types sont réexportés fait partie de la racine.
+    let private = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'));
+    let shared: Vec<_> = private
+        .filter(|module| source.contains(&format!("pub use {module}::")))
+        .map(read)
+        .collect();
+    if !shared.is_empty() {
+        source = source.split("#[cfg(test)]").next().unwrap().to_owned() + &shared.join("\n");
+    }
     let modules: Vec<_> = source
         .lines()
         .filter_map(|line| line.strip_prefix("pub mod ")?.strip_suffix(';'))
-        .map(|module| {
-            let source = fs::read_to_string(folder.join(format!("{module}.rs"))).unwrap();
-            (Some(module.to_owned()), source)
-        })
+        .map(|module| (Some(module.to_owned()), read(module)))
         .collect();
     [(None, source)].into_iter().chain(modules).collect()
 }

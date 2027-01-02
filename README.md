@@ -4,7 +4,7 @@
 
 A deterministic, modular simulation engine in stable Rust that runs without any graphical interface. It is independent of the programs that use it: a game, a teaching tool or a command-line simulation brings its own content and rules. Its first name, until January 2027, was *Moteur commun*.
 
-**Status: early prototype, phase 5 of 6.** The engine runs machines that turn stocks into products, with power and energy limits. Resources, recipes and scenarios come from files. A simulation can be saved and resumed exactly. A command-line program runs, saves and resumes scenarios. The API will change.
+**Status: early prototype, phase 5 of 6.** The engine runs machines that turn stocks into products, with power and energy limits or on batteries. Resources, recipes and scenarios come from files. A simulation can be saved and resumed exactly. A command-line program runs, saves and resumes scenarios. The API will change.
 
 ## What works today
 

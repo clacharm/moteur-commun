@@ -3,7 +3,7 @@
 
 use sim_content::Catalog;
 use sim_engine::{Command, Engine, Event, SimDuration, SimTime, SystemId};
-use sim_industry::{MachineId, Status};
+use sim_industry::{Battery, MachineId, Status};
 use sim_localization::Translations;
 use sim_persistence::{Error, LOCALES, load, save, write_file};
 use sim_resources::{InventoryId, Line, ResourceId};
@@ -72,10 +72,10 @@ fn busy() -> Shop {
     let engine = &mut shop.engine;
     let stores = engine.stores_mut();
     let truck = stores.add_inventory().unwrap();
-    stores.open(truck, wood, 100, 10).unwrap();
-    stores.open(truck, product, 5, 0).unwrap();
+    stores.open(truck, wood, 1_000, 200).unwrap();
+    stores.open(truck, product, 500, 0).unwrap();
     stores.set_unit_space(truck, product, 4).unwrap();
-    stores.limit_space(truck, 25).unwrap();
+    stores.limit_space(truck, 400).unwrap();
     stores.reserve(&[Line::new(truck, wood, 3)], &[]).unwrap();
     // La seconde machine manque de puissance jusqu'à l'arrêt de la première.
     let recipe = catalog.recipe("shop:make").unwrap().clone();
@@ -85,6 +85,15 @@ fn busy() -> Shop {
     engine.set_keep_inputs(second_machine, true).unwrap();
     engine.set_power_limit(Power::from_watts(1_500));
     engine.set_energy_budget(Some(Energy::from_joules(450_000)));
+    // Un robot dont la batterie se vide, puis se recharge plus lentement qu'il ne travaille.
+    let battery = engine.add_battery(Battery {
+        capacity: Energy::from_joules(41_000),
+        charge: Energy::from_joules(33_000),
+        recharge: Power::from_watts(300).unwrap(),
+    });
+    let recipe = catalog.recipe("shop:make").unwrap().clone();
+    let robot = engine.add_machine(recipe, truck, truck);
+    engine.set_battery(robot, Some(battery)).unwrap();
     engine
         .register(SystemId(7), SimDuration::from_secs(60).unwrap())
         .unwrap();
@@ -93,6 +102,7 @@ fn busy() -> Shop {
         .unwrap();
     for (second, command) in [
         (170, Command::SetEnabled(SystemId(7), false)),
+        (175, Command::SetRecharge(battery, Power::from_watts(70).unwrap())),
         (180, Command::SetPriority(second_machine, 3)),
         (185, Command::SetKeepInputs(shop.machine, true)),
         (
@@ -273,7 +283,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 6] {
+    for version in [0, 7] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -285,10 +295,12 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 5", "schema_version = 1")
+        .replace("schema_version = 6", "schema_version = 1")
         .replace("priority = 0\n", "")
         .replace("keep_inputs = false\n", "")
-        .replace("spaces = []\n", "");
+        .replace("spaces = []\n", "")
+        .replace("batteries = []\n", "");
+    assert!(!old.contains("batter"), "{old}");
     assert!(!old.contains("keep_inputs"), "{old}");
     assert!(!old.contains("spaces") && !old.contains("priority"), "{old}");
     assert_ne!(old.len(), text.len());
@@ -314,11 +326,15 @@ fn an_inconsistent_save_is_refused() {
         ("Update = 7\n", "Meet = 0\n"),
         ("id = 8\n", "id = 7\n"),
         ("next_reservation = ", "next_reservation = 0 # "),
-        ("total = 10\n", "total = 2\n"),
+        ("charge = 3000000000200000", "charge = 99000000000000000"),
         ("capacity = 50\n", "capacity = 1\n"),
         ("key = \"shop:wood\"", "key = \"shop:product\""),
         ("complete = true", "complete = false"),
-        ("capacity = 25\n", "capacity = 9\n"),
+        ("capacity = 400\n", "capacity = 9\n"),
+        ("total = 186\n", "total = 2\n"),
+        ("recharge = 300000", "recharge = 300000\ncolour = 1"),
+        ("recharged = ", "recharged = 9 # "),
+        ("battery = 0\n", "battery = 1\n"),
         ("unit_space = 4", "unit_space = 4\ncolour = 1"),
         ("paused = false", "paused = false\ncolour = 1"),
     ];
@@ -329,6 +345,49 @@ fn an_inconsistent_save_is_refused() {
             matches!(load(&broken, &base()), Err(Error::Invalid(_))),
             "{old} -> {new}"
         );
+    }
+}
+
+/// La batterie doit contenir ce que le cycle en cours va encore prendre.
+#[test]
+fn a_battery_must_match_its_running_cycle() {
+    let mut world = shop();
+    let battery = world.engine.add_battery(Battery {
+        capacity: Energy::from_joules(10_000),
+        charge: Energy::from_joules(10_000),
+        recharge: Power::default(),
+    });
+    world.engine.set_battery(world.machine, Some(battery)).unwrap();
+    run(&mut world.engine, 4);
+    assert_eq!(reload(&world.engine), world.engine);
+    let text = save(&world.engine, &base(), "").unwrap();
+    for (old, new, reason) in [
+        (
+            "\ncharge = 10000000000000000",
+            "\ncharge = 9999999999999999",
+            "too low",
+        ),
+        (
+            "since = 0\ncapacity",
+            "since = 10000000001\ncapacity",
+            "match the date",
+        ),
+        (
+            "since = 0\ncapacity",
+            "since = 5000000000\ncapacity",
+            "match the date",
+        ),
+        (
+            "reservation = 0\nbattery = 0",
+            "reservation = 0\nbattery = 7",
+            "unknown battery",
+        ),
+    ] {
+        assert!(text.contains(old), "{old:?} is not in\n{text}");
+        let Err(Error::Invalid(detail)) = load(&text.replace(old, new), &base()) else {
+            panic!("{new} was accepted");
+        };
+        assert!(detail.contains(reason), "{detail}");
     }
 }
 

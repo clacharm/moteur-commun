@@ -103,6 +103,14 @@ impl Power {
     pub fn during(self, duration: SimDuration) -> Energy {
         Energy(u128::from(self.0) * u128::from(duration.nanos()))
     }
+
+    /// Plus petite durée qui fournit au moins cette énergie. Renvoie `None` si la
+    /// puissance ou l'énergie est nulle, ou si la durée dépasse les limites du calcul.
+    pub fn time_for(self, energy: Energy) -> Option<SimDuration> {
+        let rest = energy.0.checked_rem(u128::from(self.0))?;
+        let nanos = energy.0 / u128::from(self.0) + u128::from(rest > 0);
+        SimDuration::from_nanos(u64::try_from(nanos).ok()?)
+    }
 }
 
 impl Energy {
@@ -143,6 +151,19 @@ mod tests {
         assert_eq!(whole.joules(), (0, 333_000_002_331));
         let widest = Power::from_milliwatts(u64::MAX).during(SimDuration::from_nanos(u64::MAX).unwrap());
         assert!(widest.checked_add(widest).is_none());
+    }
+
+    #[test]
+    fn the_time_to_supply_an_energy_is_rounded_up() {
+        let power = Power::from_milliwatts(3);
+        let nanos = |energy| power.time_for(energy).map(SimDuration::nanos);
+        assert_eq!(
+            [6, 7, 9].map(|value| nanos(Energy(value))),
+            [Some(2), Some(3), Some(3)]
+        );
+        assert_eq!(nanos(Energy::default()), None);
+        assert_eq!(nanos(Energy(u128::MAX)), None);
+        assert_eq!(Power::default().time_for(Energy(1)), None);
     }
 
     #[test]

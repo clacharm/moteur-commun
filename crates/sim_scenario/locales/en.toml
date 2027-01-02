@@ -4,6 +4,8 @@ schema_version = 1
 locale = "en"
 
 [messages]
+"a battery that holds the energy of a full cycle" = "a battery that holds the energy of a full cycle"
+"a charge within the capacity" = "a charge within the capacity"
 "a capacity that holds all the stocks" = "a capacity that holds all the stocks"
 "a command that the engine accepts" = "a command that the engine accepts"
 "a quantity within the capacity" = "a quantity within the capacity"
@@ -11,5 +13,5 @@ locale = "en"
 "an inventory that lists every resource of the recipe" = "an inventory that lists every resource of the recipe"
 "another inventory than the source" = "another inventory than the source"
 "at least one transfer" = "at least one transfer"
-"exactly one of start, stop, priority, cycles, keep_inputs and transfer" = "exactly one of start, stop, priority, cycles, keep_inputs and transfer"
+"exactly one of start, stop, priority, cycles, keep_inputs, recharge and transfer" = "exactly one of start, stop, priority, cycles, keep_inputs, recharge and transfer"
 "true or false" = "true or false"

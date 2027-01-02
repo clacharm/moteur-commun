@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, priority, cycles, keep_inputs and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, priority, cycles, keep_inputs, recharge and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -420,4 +420,73 @@ fn another_version_or_a_broken_file_is_refused() {
             .iter()
             .any(|error| error.ends_with("id: missing field"))
     );
+}
+
+const ROBOT: &str = r#"battery = "workshop:pack"
+
+[[batteries]]
+id = "workshop:pack"
+capacity_j = 20_000
+charge_j = 10_000
+
+[[commands]]
+at_seconds = 15
+recharge = { battery = "workshop:pack", power_w = 500 }
+"#;
+
+#[test]
+fn a_machine_runs_on_a_battery() {
+    let text = REFERENCE.to_owned() + ROBOT;
+    let mut scenario = load(&text);
+    let saw = scenario.names.machines["workshop:saw"];
+    let pack = scenario.names.batteries["workshop:pack"];
+    let log = run(&mut scenario.engine, 35);
+    let has = |at, wanted| log.contains(&(at, wanted));
+    assert!(
+        has(0, Event::Started(saw)) && has(35, Event::Started(saw)),
+        "{log:?}"
+    );
+    assert!(has(
+        15,
+        Event::RechargeChanged(pack, Power::from_watts(500).unwrap())
+    ));
+    assert!(!log.contains(&(10, Event::Started(saw))));
+
+    // Par défaut, une batterie est pleine et débranchée.
+    let full = load(&text.replace("charge_j = 10_000\n", ""));
+    let state = full.engine.battery(pack).unwrap();
+    assert_eq!((state.charge, state.recharge), (state.capacity, Power::default()));
+
+    for (old, new, expected) in [
+        (
+            "charge_j = 10_000",
+            "charge_j = 20_001",
+            "batteries[0].charge_j: expected a charge within the capacity",
+        ),
+        (
+            "capacity_j = 20_000\ncharge_j = 10_000",
+            "capacity_j = 9_999",
+            "machines[0].battery: expected a battery that holds the energy of a full cycle",
+        ),
+        (
+            "capacity_j = 20_000",
+            "",
+            "batteries[0].capacity_j: missing field",
+        ),
+        (
+            "power_w = 500",
+            "power_w = -1",
+            "commands[0].recharge.power_w: expected a whole number within limits",
+        ),
+        (
+            "{ battery = \"workshop:pack\"",
+            "{ battery = \"workshop:saw\"",
+            "commands[0].recharge.battery: nothing of this kind is called \"workshop:saw\"",
+        ),
+    ] {
+        assert!(text.contains(old), "{old}");
+        let found = errors(&text.replace(old, new));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with(expected), "{found:?}");
+    }
 }
