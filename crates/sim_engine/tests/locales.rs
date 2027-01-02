@@ -15,6 +15,8 @@ fn every_error_is_translated() {
         Error::UnknownSystem,
         Error::UnknownMachine,
         Error::UnknownBattery,
+        Error::UnknownCircuit,
+        Error::InvalidCooling,
         Error::NoMaintenance,
         Error::MaintenanceRunning,
         Error::UnknownSource,

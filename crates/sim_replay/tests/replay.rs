@@ -9,7 +9,7 @@ use sim_engine::{
     AppointmentId, Command, Engine, Error, Event, Lot, Random, SimDuration, SimTime, Source, SourceId,
     SystemId,
 };
-use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
+use sim_industry::{Battery, BatteryId, Circuit, CoolingStep, HeatLink, MachineId, Maintenance, Recipe};
 use sim_localization::Translations;
 use sim_persistence::Error as FileError;
 use sim_replay::{Answer, Divergence, Journal, LOCALES, Recorder, Request};
@@ -803,4 +803,53 @@ fn journals_of_the_previous_format_still_load() {
         let journal = Journal::load(&old, &base()).unwrap();
         assert_eq!(journal.replay(|_, _| {}).unwrap(), *world.recorder.engine());
     }
+}
+
+/// Circuit ajouté en cours de partie, puis privé de la moitié de son refroidissement.
+#[test]
+fn a_heat_circuit_added_during_the_game_is_replayed() {
+    let mut world = world();
+    let mut log = Log::new();
+    run(&mut world.recorder, 20, &mut log);
+    let cooling = |watts| {
+        vec![CoolingStep {
+            from: Energy::from_joules(10),
+            power: Power::from_watts(watts).unwrap(),
+        }]
+    };
+    let circuit = |cooling| Circuit {
+        heat: Energy::from_joules(50),
+        load: Power::from_milliwatts(1),
+        cooling,
+        alert: Some(Energy::from_joules(2_000)),
+    };
+    let recorder = &mut world.recorder;
+    let wrong = [cooling(5), cooling(4)].concat();
+    assert_eq!(recorder.add_circuit(circuit(wrong)), Err(Error::InvalidCooling));
+    let id = recorder.add_circuit(circuit(cooling(800))).unwrap();
+    let link = HeatLink {
+        circuit: id,
+        limit: Some(Energy::from_joules(1_500)),
+    };
+    let robot = recorder.add_machine(world.recipes[0].clone(), world.dock, world.dock);
+    recorder.set_circuit(robot, Some(link)).unwrap();
+    recorder.set_circuit(world.machines[1], Some(link)).unwrap();
+    recorder.set_circuit(world.machines[1], None).unwrap();
+    let change = Command::SetCooling {
+        circuit: id,
+        cooling: cooling(400),
+    };
+    recorder.submit(seconds(24), change).unwrap();
+    recorder
+        .submit(
+            seconds(60),
+            Command::SetHeatLoad(id, Power::from_watts(30).unwrap()),
+        )
+        .unwrap();
+    run(recorder, 200, &mut log);
+    assert!(log.iter().any(|(_, event)| *event == Event::Overheated(id)));
+    assert!(log.iter().any(|(_, event)| *event == Event::Cooled(id)));
+    let (engine, events) = replayed(&reload(recorder.journal()));
+    assert_eq!(events, log);
+    assert_eq!(engine, *recorder.engine());
 }

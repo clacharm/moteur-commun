@@ -3,7 +3,7 @@
 
 use sim_content::Catalog;
 use sim_engine::{Command, Engine, Event, Lot, Random, SimDuration, SimTime, Source, SystemId};
-use sim_industry::{Battery, MachineId, Maintenance, Status};
+use sim_industry::{Battery, Circuit, CoolingStep, HeatLink, MachineId, Maintenance, Status};
 use sim_localization::Translations;
 use sim_persistence::{Error, LOCALES, load, save, write_file};
 use sim_resources::{InventoryId, Line, ResourceId};
@@ -347,7 +347,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 10] {
+    for version in [0, 11] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -359,16 +359,17 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 9", "schema_version = 1")
+        .replace("schema_version = 10", "schema_version = 1")
         .replace("priority = 0\n", "")
         .replace("keep_inputs = false\n", "")
         .replace("spaces = []\n", "")
         .replace("batteries = []\n", "")
+        .replace("circuits = []\n", "")
         .replace("maintenance = false\n", "")
         .replace("\nsources = []\n", "\n");
     assert!(!old.contains("\nsources"), "{old}");
     assert!(!old.contains("maintenance"), "{old}");
-    assert!(!old.contains("batter"), "{old}");
+    assert!(!old.contains("batter") && !old.contains("circuit"), "{old}");
     assert!(!old.contains("keep_inputs"), "{old}");
     assert!(!old.contains("spaces") && !old.contains("priority"), "{old}");
     assert_ne!(old.len(), text.len());
@@ -501,4 +502,100 @@ fn every_error_has_a_text_in_every_language() {
     }
     let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/locales")).unwrap();
     assert_eq!(files.count(), LOCALES.len());
+}
+
+/// Une partie enregistrée à tout moment reprend avec la même chaleur et les mêmes dates.
+#[test]
+fn a_heat_circuit_is_saved_at_any_moment() {
+    let mut world = shop();
+    let step = |from, power| CoolingStep {
+        from: Energy::from_joules(from),
+        power: Power::from_watts(power).unwrap(),
+    };
+    let circuit = world
+        .engine
+        .add_circuit(Circuit {
+            heat: Energy::from_joules(5),
+            load: Power::from_watts(7).unwrap(),
+            cooling: vec![step(3, 11), step(900, 400)],
+            alert: Some(Energy::from_joules(1_000)),
+        })
+        .unwrap();
+    let link = HeatLink {
+        circuit,
+        limit: Some(Energy::from_joules(950)),
+    };
+    world.engine.set_circuit(world.machine, Some(link)).unwrap();
+    for (second, cooling) in [(33, vec![step(0, 9), step(800, 300)]), (70, Vec::new())] {
+        let command = Command::SetCooling { circuit, cooling };
+        world.engine.submit(SimTime(second * SECOND), command).unwrap();
+    }
+    let command = Command::SetHeatLoad(circuit, Power::from_watts(20).unwrap());
+    world.engine.submit(SimTime(50 * SECOND), command).unwrap();
+    let mut resumed = world.engine.clone();
+    let (mut expected, mut found) = (Vec::new(), Vec::new());
+    for half in 1..=180 {
+        let date = SimTime(half * SECOND / 2);
+        let engine = &mut world.engine;
+        engine
+            .run_until(date, |at, event| expected.push((at, event)))
+            .unwrap();
+        resumed
+            .run_until(date, |at, event| found.push((at, event)))
+            .unwrap();
+        resumed = reload(&resumed);
+        assert_eq!(resumed, *engine, "{half}");
+    }
+    assert_eq!(found, expected);
+    let seen = |wanted| expected.iter().any(|(_, event)| *event == wanted);
+    assert!(seen(Event::Overheated(circuit)) && seen(Event::Cooled(circuit)));
+}
+
+#[test]
+fn a_heat_circuit_must_match_its_machines() {
+    let mut world = shop();
+    let step = |from, power| CoolingStep {
+        from: Energy::from_picojoules(from),
+        power: Power::from_milliwatts(power),
+    };
+    let circuit = world
+        .engine
+        .add_circuit(Circuit {
+            heat: Energy::default(),
+            load: Power::default(),
+            cooling: vec![step(0, 3), step(77, 4)],
+            alert: Some(Energy::from_joules(1)),
+        })
+        .unwrap();
+    let link = HeatLink { circuit, limit: None };
+    world.engine.set_circuit(world.machine, Some(link)).unwrap();
+    run(&mut world.engine, 4);
+    let text = save(&world.engine, &base(), "").unwrap();
+    let since = {
+        let from = text.find("[[engine.factory.circuits]]").unwrap();
+        let line = text[from..].lines().nth(1).unwrap();
+        assert!(line.starts_with("since = "), "{text}");
+        format!("[[engine.factory.circuits]]\n{line}")
+    };
+    let moved = |date: u64| format!("[[engine.factory.circuits]]\nsince = {date}");
+    for (old, new, reason) in [
+        (since.clone(), moved(5 * SECOND), "match the date"),
+        ("from = 77".into(), "from = 0".into(), "not in order"),
+        (
+            "reservation = 0\ncircuit = 0".into(),
+            "reservation = 0\ncircuit = 7".into(),
+            "unknown heat circuit",
+        ),
+        (
+            "circuit]\ncircuit = 0".into(),
+            "circuit]\ncircuit = 7".into(),
+            "unknown heat circuit",
+        ),
+    ] {
+        assert!(text.contains(&old), "{old:?} is not in\n{text}");
+        let Err(Error::Invalid(detail)) = load(&text.replace(&old, &new), &base()) else {
+            panic!("{new} was accepted");
+        };
+        assert!(detail.contains(reason), "{detail}");
+    }
 }

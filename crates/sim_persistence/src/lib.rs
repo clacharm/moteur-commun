@@ -15,6 +15,7 @@ use sim_resources::ResourceId;
 
 /// Version du format des sauvegardes. Les versions précédentes restent lisibles.
 ///
+/// - 10 : circuits thermiques et chaleur des recettes.
 /// - 9 : arrivages.
 /// - 8 : changement de recette.
 /// - 7 : usure et entretien.
@@ -24,7 +25,7 @@ use sim_resources::ResourceId;
 /// - 3 : place commune des lieux.
 /// - 2 : priorité des machines, commandes de priorité et de nombre de cycles.
 /// - 1 : premier format.
-pub const SCHEMA_VERSION: u64 = 9;
+pub const SCHEMA_VERSION: u64 = 10;
 
 /// Fichiers de langue des erreurs, à joindre à ceux de l'application.
 pub const LOCALES: &[&str] = &[

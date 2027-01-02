@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, source and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, heat_load, cooling, source and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -641,6 +641,91 @@ fn deliveries_come_from_a_file() {
             "value = false",
             "value = 0",
             "commands[0].source.value: expected true or false",
+        ),
+    ] {
+        assert!(text.contains(old), "{old}");
+        let found = errors(&text.replace(old, new));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with(expected), "{found:?}");
+    }
+}
+
+/// La scie chauffe de 1 000 W, et 500 W sont évacués.
+const HOT: &str = r#"circuit = "workshop:loop"
+heat_limit_j = 4_000
+
+[[circuits]]
+id = "workshop:loop"
+alert_j = 4_500
+cooling = [{ power_w = 500 }, { from_j = 9_000, power_w = 800 }]
+
+[[commands]]
+at_seconds = 15
+heat_load = { circuit = "workshop:loop", power_w = 100 }
+
+[[commands]]
+at_seconds = 16
+cooling = { circuit = "workshop:loop", steps = [{ from_j = 10, power_w = 0 }] }
+"#;
+
+#[test]
+fn a_machine_waits_for_its_heat_circuit() {
+    let text = REFERENCE.to_owned() + HOT;
+    let mut scenario = load(&text);
+    let saw = scenario.names.machines["workshop:saw"];
+    let circuit = scenario.names.circuits["workshop:loop"];
+    let log = run(&mut scenario.engine, 20);
+    for wanted in [
+        (9, Event::Overheated(circuit)),
+        (11, Event::Cooled(circuit)),
+        (12, Event::Started(saw)),
+        (
+            15,
+            Event::HeatLoadChanged(circuit, Power::from_watts(100).unwrap()),
+        ),
+        (16, Event::CoolingChanged(circuit)),
+    ] {
+        assert!(log.contains(&wanted), "{wanted:?} {log:?}");
+    }
+    // 4 000 J à 12 s, puis 500 W pendant 3 s, 600 W pendant 1 s et 1 100 W pendant 4 s.
+    let state = scenario.engine.circuit(circuit).unwrap();
+    assert_eq!(state.heat, Energy::from_joules(10_500));
+
+    for (old, new, expected) in [
+        (
+            "circuit = \"workshop:loop\"\nheat_limit_j",
+            "heat_limit_j",
+            "machines[0].heat_limit_j: expected a heat circuit for this limit",
+        ),
+        (
+            "circuit = \"workshop:loop\"\nheat_limit_j",
+            "circuit = \"workshop:saw\"\nheat_limit_j",
+            "machines[0].circuit: nothing of this kind is called \"workshop:saw\"",
+        ),
+        (
+            "power_w = 800",
+            "power_w = 400",
+            "circuits[0].cooling: expected steps in order, each one cooling at least as much as the one before",
+        ),
+        (
+            "{ power_w = 500 }",
+            "{ }",
+            "circuits[0].cooling[0].power_w: missing field",
+        ),
+        (
+            "cooling = [{ power_w = 500 }, { from_j = 9_000, power_w = 800 }]",
+            "",
+            "circuits[0].cooling: missing field",
+        ),
+        (
+            "from_j = 10,",
+            "from_j = -1,",
+            "commands[1].cooling.steps[0].from_j: expected a whole number within limits",
+        ),
+        (
+            "power_w = 100 }",
+            "power_w = 100, colour = 1 }",
+            "commands[0].heat_load.colour: unknown field",
         ),
     ] {
         assert!(text.contains(old), "{old}");

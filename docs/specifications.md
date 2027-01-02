@@ -305,7 +305,7 @@ commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dan
 
 Le format 5 ajoute la commande de plusieurs transferts. Le format 6 ajoute les batteries.
 Le format 7 ajoute l’usure et l’entretien. Le format 8 ajoute le changement de recette.
-Le format 9 ajoute les arrivages au hasard.
+Le format 9 ajoute les arrivages au hasard. Le format 10 ajoute les circuits thermiques et la chaleur des recettes.
 
 **Décision du 2 janvier 2027, batteries.** Une batterie alimente une machine ou un groupe, à part de
 l’alimentation commune. Un cycle réserve toute son énergie au départ : il ne s’arrête jamais en route.
@@ -333,6 +333,14 @@ figurent avec leur motif. Les événements n’y sont pas : le rejeu les redonne
 du temps réel et ne sont pas notées. Une empreinte tous les
 256 événements situe un écart, même après un changement du moteur. Elle ignore les identifiants de
 ressources, qui changent avec le catalogue, et ne couvre pas les stocks : comparer aussi l’état final.
+
+**Décision du 2 janvier 2027, chaleur.** Un circuit reçoit la chaleur des cycles et l’évacue par paliers, que
+l’application calcule avec sa propre loi : une puissance quatrième rendrait les dates de seuil approchées. La
+chaleur est définie nanoseconde par nanoseconde et calculée par sauts : le découpage des avances ne change
+rien. Entre deux paliers, elle se fixe à leur limite. Un cycle commencé se termine, même si le circuit chauffe
+trop, comme pour la puissance : l’interrompre obligerait à décider du sort des matières engagées. Le seuil
+appartient à chaque machine, ce qui fixe l’ordre des arrêts. Un entretien reste possible à chaud, car il peut
+réparer le refroidissement.
 
 **Décision du 2 janvier 2027, ajouts en cours de partie.** L’enregistreur note aussi la création de lieux, de
 machines et de batteries, et leurs réglages, aussitôt appliqués. Ce sont les fonctions du moteur, une par une,

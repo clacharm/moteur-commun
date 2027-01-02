@@ -231,6 +231,7 @@ fn a_delivery_starts_a_waiting_machine_and_serves_the_commands_of_its_date() {
         outputs: Vec::new(),
         duration: hours(1),
         power: Power::default(),
+        heat: None,
     };
     let machine = dock.engine.add_machine(recipe, place, place);
     let load = Command::Transfer(Line::new(place, PART, 4), hold);

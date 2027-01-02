@@ -24,6 +24,11 @@ pub enum Command {
         cycles: Option<u64>,
     },
     SetRecharge(BatteryId, Power),
+    SetHeatLoad(CircuitId, Power),
+    SetCooling {
+        circuit: CircuitId,
+        cooling: Vec<CoolingStep>,
+    },
     SetRecipe {
         machine: MachineId,
         recipe: Recipe,
@@ -55,6 +60,10 @@ pub enum Event {
     CyclesChanged(MachineId, Option<u64>),
     RecipeChanged(MachineId),
     RechargeChanged(BatteryId, Power),
+    Overheated(CircuitId),
+    Cooled(CircuitId),
+    HeatLoadChanged(CircuitId, Power),
+    CoolingChanged(CircuitId),
     Arrived {
         source: SourceId,
         resource: ResourceId,
@@ -75,6 +84,8 @@ pub enum Error {
     UnknownSystem,
     UnknownMachine,
     UnknownBattery,
+    UnknownCircuit,
+    InvalidCooling,
     NoMaintenance,
     MaintenanceRunning,
     UnknownSource,
@@ -127,6 +138,11 @@ pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
 pub fn set_recharge(&mut self, id: BatteryId, power: Power) -> Result<(), Error>
 pub fn battery(&self, id: BatteryId) -> Option<BatteryState>
+pub fn add_circuit(&mut self, circuit: Circuit) -> Result<CircuitId, Error>
+pub fn set_circuit(&mut self, id: MachineId, link: Option<HeatLink>) -> Result<(), Error>
+pub fn set_heat_load(&mut self, id: CircuitId, power: Power) -> Result<(), Error>
+pub fn set_cooling(&mut self, id: CircuitId, cooling: Vec<CoolingStep>) -> Result<(), Error>
+pub fn circuit(&self, id: CircuitId) -> Option<CircuitState>
 pub fn machine(&self, id: MachineId) -> Option<Status>
 pub fn set_power_limit(&mut self, limit: Option<Power>)
 pub fn set_energy_budget(&mut self, budget: Option<Energy>)
@@ -279,6 +295,7 @@ pub struct Recipe {
     pub outputs: Vec<(ResourceId, u64)>,
     pub duration: SimDuration,
     pub power: Power,
+    pub heat: Option<Power>,
 }
 
 pub struct Maintenance {
@@ -330,6 +347,10 @@ pub enum Blocked {
         free: Energy,
     },
     Worn,
+    Heat {
+        heat: Energy,
+        limit: Energy,
+    },
     Overflow,
 }
 
@@ -342,6 +363,8 @@ pub enum Change {
     MaintenanceStarted(MachineId),
     MaintenanceFinished(MachineId),
     Blocked(MachineId, Blocked),
+    Overheated(CircuitId),
+    Cooled(CircuitId),
 }
 
 // impl Recipe
@@ -364,6 +387,11 @@ pub fn add_battery(&mut self, now: SimTime, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> bool
 pub fn set_recharge(&mut self, now: SimTime, id: BatteryId, power: Power) -> Option<bool>
 pub fn battery(&self, now: SimTime, id: BatteryId) -> Option<BatteryState>
+pub fn add_circuit(&mut self, now: SimTime, circuit: Circuit) -> Option<CircuitId>
+pub fn set_circuit(&mut self, id: MachineId, link: Option<HeatLink>) -> bool
+pub fn set_heat_load(&mut self, now: SimTime, id: CircuitId, power: Power) -> Option<bool>
+pub fn set_cooling(&mut self, now: SimTime, id: CircuitId, cooling: Vec<CoolingStep>) -> Option<bool>
+pub fn circuit(&self, now: SimTime, id: CircuitId) -> Option<CircuitState>
 pub fn set_power_limit(&mut self, limit: Option<Power>)
 pub fn set_energy_budget(&mut self, budget: Option<Energy>)
 pub fn set_enabled(&mut self, id: MachineId, enabled: bool) -> Option<bool>
@@ -375,7 +403,8 @@ pub fn power_used(&self) -> Power
 pub fn energy_used(&self, now: SimTime) -> Energy
 pub fn agrees_with(&self, now: SimTime, stores: &Stores) -> bool
 pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
-pub fn next_recharge(&self) -> Option<SimTime>
+pub fn next_retry(&self) -> Option<SimTime>
+pub fn next_alert(&self) -> Option<SimTime>
 pub fn next_finish(&self) -> Option<SimTime>
 pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
 pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
@@ -400,6 +429,41 @@ pub struct BatteryState {
 
 // impl BatteryState
 pub fn free(&self) -> Energy
+
+pub struct CircuitId(/* private */);
+
+// impl CircuitId
+pub fn number(self) -> u64
+
+pub struct CoolingStep {
+    pub from: Energy,
+    pub power: Power,
+}
+
+pub struct Circuit {
+    pub heat: Energy,
+    pub load: Power,
+    pub cooling: Vec<CoolingStep>,
+    pub alert: Option<Energy>,
+}
+
+pub struct HeatLink {
+    pub circuit: CircuitId,
+    pub limit: Option<Energy>,
+}
+
+pub struct CircuitState {
+    pub heat: Energy,
+    pub load: Power,
+    pub produced: Power,
+    pub evacuated: Power,
+    pub alert: Option<Energy>,
+}
+
+// impl CircuitState
+pub fn is_hot(&self) -> bool
+
+pub fn is_cooling(steps: &[CoolingStep]) -> bool
 ```
 
 ## `simwright::content`
@@ -539,6 +603,7 @@ pub struct Names {
     pub inventories: BTreeMap<String, InventoryId>,
     pub machines: BTreeMap<String, MachineId>,
     pub batteries: BTreeMap<String, BatteryId>,
+    pub circuits: BTreeMap<String, CircuitId>,
     pub sources: BTreeMap<String, SourceId>,
 }
 
@@ -624,6 +689,11 @@ pub enum Request {
         machine: MachineId,
         battery: Option<BatteryId>,
     },
+    AddCircuit(Circuit),
+    SetCircuit {
+        machine: MachineId,
+        link: Option<HeatLink>,
+    },
     SetMaintenance {
         machine: MachineId,
         maintenance: Option<Maintenance>,
@@ -645,6 +715,7 @@ pub enum Answer {
     InventoryAdded(InventoryId),
     MachineAdded(MachineId),
     BatteryAdded(BatteryId),
+    CircuitAdded(CircuitId),
     StockRefused(Refusal),
 }
 
@@ -718,6 +789,8 @@ pub fn set_unit_space(
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, machine: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
+pub fn add_circuit(&mut self, circuit: Circuit) -> Result<CircuitId, Error>
+pub fn set_circuit(&mut self, machine: MachineId, link: Option<HeatLink>) -> Result<(), Error>
 pub fn set_maintenance(
     &mut self,
     machine: MachineId,
@@ -763,6 +836,8 @@ pub fn time_for(self, energy: Energy) -> Option<SimDuration>
 
 // impl Energy
 pub fn from_joules(value: u64) -> Self
+pub const fn from_picojoules(value: u128) -> Self
+pub const fn picojoules(self) -> u128
 pub fn joules(self) -> (u128, u128)
 pub fn checked_add(self, other: Self) -> Option<Self>
 pub fn checked_sub(self, other: Self) -> Option<Self>

@@ -439,3 +439,43 @@ fn both_languages_are_complete() {
     let texts = Translations::new("en", files.iter().map(String::as_str)).unwrap();
     assert_eq!(texts.problems(), []);
 }
+
+#[test]
+fn a_heat_circuit_is_shown() {
+    let folder = Folder::new("heat");
+    let text = read(SCENARIO)
+        + r#"circuit = "workshop:loop"
+heat_limit_j = 4_000
+[[circuits]]
+id = "workshop:loop"
+alert_j = 4_500
+cooling = [{ power_w = 500 }]
+[[commands]]
+at_seconds = 11
+heat_load = { circuit = "workshop:loop", power_w = 100 }
+[[commands]]
+at_seconds = 11
+cooling = { circuit = "workshop:loop", steps = [{ power_w = 300 }] }
+"#;
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) = run(&[
+        "run",
+        &scenario,
+        "--content",
+        CONTENT,
+        "--until",
+        "12",
+        "--events",
+    ]);
+    assert!(success, "{errors}");
+    for line in [
+        "9.000000001 s, workshop:loop : seuil d'alerte dépassé",
+        "10 s, workshop:saw : bloquée, circuit thermique trop chaud",
+        "11 s, workshop:loop : revenu sous le seuil d'alerte",
+        "11 s, workshop:loop : chaleur extérieure 100 W",
+        "11 s, workshop:loop : refroidissement changé",
+        "  workshop:loop : 4300 J, 100 W reçus, 300 W évacués",
+    ] {
+        assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+    }
+}

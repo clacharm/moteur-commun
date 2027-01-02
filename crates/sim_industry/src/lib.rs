@@ -4,6 +4,7 @@
 //! machines sont examinées par priorité, puis dans l'ordre de leur création.
 
 mod battery;
+mod thermal;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -14,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use sim_core::{SimDuration, SimTime};
 use sim_resources::{InventoryId, Line, Refusal, ReservationId, ResourceId, Stores};
 use sim_units::{Energy, Power};
+use thermal::Tank;
+pub use thermal::{Circuit, CircuitId, CircuitState, CoolingStep, HeatLink, is_cooling};
 
 /// Fichiers de langue des causes d'arrêt, à joindre à ceux de l'application.
 pub const LOCALES: &[&str] = &[
@@ -33,6 +36,11 @@ pub struct Recipe {
     pub duration: SimDuration,
     /// Puissance prise pendant tout le cycle.
     pub power: Power,
+    /// Chaleur versée dans le circuit thermique pendant tout le cycle. `None` : toute
+    /// la puissance prise devient de la chaleur.
+    // Absente des sauvegardes de version 1 à 9.
+    #[serde(default)]
+    pub heat: Option<Power>,
 }
 
 /// Entretien d'une machine, qui s'use d'une unité par cycle terminé.
@@ -101,7 +109,7 @@ pub enum Status {
     Stopped,
 }
 
-/// Cause d'arrêt. Le premier manque est signalé : entretien, stock, place, puissance, énergie.
+/// Cause d'arrêt. Le premier manque est signalé : entretien, stock, place, puissance, énergie, chaleur.
 /// Une machine sur batterie dépend de sa batterie, pas de la puissance ni de l'énergie communes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Blocked {
@@ -130,6 +138,13 @@ pub enum Blocked {
     },
     /// La machine est usée : elle attend la demande d'un entretien.
     Worn,
+    /// Le circuit thermique est trop chaud pour cette machine.
+    Heat {
+        /// Chaleur du circuit lors du dernier examen.
+        heat: Energy,
+        /// Chaleur au-dessus de laquelle la machine ne commence plus de cycle.
+        limit: Energy,
+    },
     /// La fin du cycle dépasserait les limites du calcul.
     Overflow,
 }
@@ -143,12 +158,13 @@ impl Blocked {
             Self::Energy { .. } => "industry.blocked.energy",
             Self::Battery { .. } => "industry.blocked.battery",
             Self::Worn => "industry.blocked.worn",
+            Self::Heat { .. } => "industry.blocked.heat",
             Self::Overflow => "industry.blocked.overflow",
         }
     }
 }
 
-/// Changement d'état d'une machine.
+/// Changement d'état d'une machine ou d'un circuit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     /// Un cycle a commencé.
@@ -161,6 +177,10 @@ pub enum Change {
     MaintenanceFinished(MachineId),
     /// La machine ne peut pas commencer. Signalé une fois par cause.
     Blocked(MachineId, Blocked),
+    /// La chaleur d'un circuit dépasse son seuil d'alerte.
+    Overheated(CircuitId),
+    /// La chaleur d'un circuit ne dépasse plus son seuil d'alerte.
+    Cooled(CircuitId),
 }
 
 /// Recette et lieux où elle se fait.
@@ -172,6 +192,10 @@ struct Work {
 }
 
 impl Recipe {
+    fn released_heat(&self) -> Power {
+        self.heat.unwrap_or(self.power)
+    }
+
     /// Présente chaque ressource citée, pour la lire ou la renuméroter.
     pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         for (resource, _) in self.inputs.iter_mut().chain(&mut self.outputs) {
@@ -204,13 +228,20 @@ impl Work {
         }
     }
 
-    fn restore(duration: SimDuration, power: Power, inputs: Vec<Line>, outputs: Vec<Line>) -> Self {
+    fn restore(
+        duration: SimDuration,
+        power: Power,
+        heat: Option<Power>,
+        inputs: Vec<Line>,
+        outputs: Vec<Line>,
+    ) -> Self {
         let amounts = |lines: &[Line]| lines.iter().map(|line| (line.resource, line.amount)).collect();
         let recipe = Recipe {
             inputs: amounts(&inputs),
             outputs: amounts(&outputs),
             duration,
             power,
+            heat,
         };
         Self {
             recipe,
@@ -265,6 +296,8 @@ struct Machine {
     keep_inputs: bool,
     /// Source des prochains cycles. `None` : l'alimentation commune.
     battery: Option<BatteryId>,
+    /// Circuit qui reçoit la chaleur des prochains cycles.
+    link: Option<HeatLink>,
     /// Cycles encore à commencer. `None` : sans fin.
     remaining: Option<u64>,
     job: Option<Job>,
@@ -353,6 +386,8 @@ struct Job {
     reservation: ReservationId,
     /// Source de ce cycle, même si la machine en a changé depuis.
     battery: Option<BatteryId>,
+    /// Circuit de ce cycle, même si la machine en a changé depuis.
+    circuit: Option<CircuitId>,
     maintenance: bool,
 }
 
@@ -369,6 +404,9 @@ struct FactoryImage {
     recharged: Option<SimTime>,
     #[serde(default)]
     batteries: Vec<BatteryImage>,
+    // Absents des sauvegardes de version 1 à 9.
+    #[serde(default)]
+    circuits: Vec<CircuitImage>,
     machines: Vec<MachineImage>,
 }
 
@@ -382,11 +420,24 @@ struct BatteryImage {
     recharge: Power,
 }
 
+/// Ce que versent les cycles en cours est recalculé à la lecture.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CircuitImage {
+    since: SimTime,
+    circuit: Circuit,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MachineImage {
     duration: SimDuration,
     power: Power,
+    // Absents des sauvegardes de version 1 à 9.
+    #[serde(default)]
+    heat: Option<Power>,
+    #[serde(default)]
+    circuit: Option<HeatLink>,
     enabled: bool,
     // Absente des sauvegardes de version 1.
     #[serde(default)]
@@ -425,6 +476,9 @@ struct CareImage {
 struct WorkImage {
     duration: SimDuration,
     power: Power,
+    // Absente des sauvegardes de version 1 à 9.
+    #[serde(default)]
+    heat: Option<Power>,
     inputs: Vec<Line>,
     outputs: Vec<Line>,
 }
@@ -434,6 +488,7 @@ impl From<Work> for WorkImage {
         Self {
             duration: work.recipe.duration,
             power: work.recipe.power,
+            heat: work.recipe.heat,
             inputs: work.inputs,
             outputs: work.outputs,
         }
@@ -442,7 +497,13 @@ impl From<Work> for WorkImage {
 
 impl From<WorkImage> for Work {
     fn from(image: WorkImage) -> Self {
-        Self::restore(image.duration, image.power, image.inputs, image.outputs)
+        Self::restore(
+            image.duration,
+            image.power,
+            image.heat,
+            image.inputs,
+            image.outputs,
+        )
     }
 }
 
@@ -453,6 +514,9 @@ struct JobImage {
     reservation: ReservationId,
     #[serde(default)]
     battery: Option<BatteryId>,
+    // Absent des sauvegardes de version 1 à 9.
+    #[serde(default)]
+    circuit: Option<CircuitId>,
     // Absent des sauvegardes de version 1 à 6.
     #[serde(default)]
     maintenance: bool,
@@ -464,7 +528,7 @@ impl From<Factory> for FactoryImage {
             power_limit: factory.power_limit,
             energy_budget: factory.energy_budget,
             energy_done: factory.energy_done,
-            recharged: factory.recharged,
+            recharged: factory.retry,
             batteries: factory
                 .batteries
                 .into_iter()
@@ -475,12 +539,22 @@ impl From<Factory> for FactoryImage {
                     recharge: cell.state.recharge,
                 })
                 .collect(),
+            circuits: factory
+                .circuits
+                .into_iter()
+                .map(|tank| CircuitImage {
+                    since: tank.since,
+                    circuit: tank.circuit,
+                })
+                .collect(),
             machines: factory
                 .machines
                 .into_values()
                 .map(|machine| MachineImage {
                     duration: machine.work.recipe.duration,
                     power: machine.work.recipe.power,
+                    heat: machine.work.recipe.heat,
+                    circuit: machine.link,
                     enabled: machine.enabled,
                     priority: machine.priority,
                     keep_inputs: machine.keep_inputs,
@@ -492,6 +566,7 @@ impl From<Factory> for FactoryImage {
                         since: job.since,
                         reservation: job.reservation,
                         battery: job.battery,
+                        circuit: job.circuit,
                         maintenance: job.maintenance,
                     }),
                     blocked: machine.blocked,
@@ -515,6 +590,7 @@ impl TryFrom<FactoryImage> for Factory {
     fn try_from(image: FactoryImage) -> Result<Self, &'static str> {
         const TOO_LARGE: &str = "a running cycle exceeds the limits of the simulation";
         const UNKNOWN: &str = "a machine uses an unknown battery";
+        const UNKNOWN_CIRCUIT: &str = "a machine uses an unknown heat circuit";
         let batteries = image.batteries.into_iter().map(|saved| {
             let BatteryImage {
                 since,
@@ -531,13 +607,23 @@ impl TryFrom<FactoryImage> for Factory {
                 .then(|| Cell::new(since, battery))
                 .ok_or("a battery holds more than its capacity")
         });
+        let circuits = image.circuits.into_iter().map(|CircuitImage { since, circuit }| {
+            is_cooling(&circuit.cooling)
+                .then_some(Tank {
+                    since,
+                    circuit,
+                    produced: Power::default(),
+                })
+                .ok_or("the cooling steps of a circuit are not in order")
+        });
         let mut factory = Self {
             power_limit: image.power_limit,
             energy_budget: image.energy_budget,
             energy_done: image.energy_done,
             energy_committed: image.energy_done,
-            recharged: image.recharged,
+            retry: image.recharged,
             batteries: batteries.collect::<Result<_, _>>()?,
+            circuits: circuits.collect::<Result<_, _>>()?,
             ..Self::default()
         };
         for (id, saved) in (0..).map(MachineId).zip(image.machines) {
@@ -547,8 +633,20 @@ impl TryFrom<FactoryImage> for Factory {
             {
                 return Err(UNKNOWN);
             }
+            if saved
+                .circuit
+                .is_some_and(|link| factory.tank(link.circuit).is_none())
+            {
+                return Err(UNKNOWN_CIRCUIT);
+            }
             let mut machine = Machine {
-                work: Work::restore(saved.duration, saved.power, saved.inputs, saved.outputs),
+                work: Work::restore(
+                    saved.duration,
+                    saved.power,
+                    saved.heat,
+                    saved.inputs,
+                    saved.outputs,
+                ),
                 next: saved.next.map(Work::from),
                 care: saved.maintenance.map(|care| Care {
                     limit: care.limit,
@@ -561,6 +659,7 @@ impl TryFrom<FactoryImage> for Factory {
                 priority: saved.priority,
                 keep_inputs: saved.keep_inputs,
                 battery: saved.battery,
+                link: saved.circuit,
                 remaining: saved.remaining,
                 job: None,
                 blocked: saved.blocked,
@@ -569,6 +668,7 @@ impl TryFrom<FactoryImage> for Factory {
                 since,
                 reservation,
                 battery,
+                circuit,
                 maintenance,
             }) = saved.job
             {
@@ -597,23 +697,41 @@ impl TryFrom<FactoryImage> for Factory {
                         .checked_add(recipe.power.during(recipe.duration))
                         .ok_or(TOO_LARGE)?;
                 }
+                if let Some(circuit) = circuit {
+                    let tank = factory
+                        .circuits
+                        .get_mut(index(circuit.0))
+                        .ok_or(UNKNOWN_CIRCUIT)?;
+                    // Le départ a mis le circuit à jour : il ne peut pas être plus ancien.
+                    if since > tank.since {
+                        return Err("a heat circuit does not match the date of a running cycle");
+                    }
+                    tank.produced = tank
+                        .produced
+                        .checked_add(recipe.released_heat())
+                        .ok_or(TOO_LARGE)?;
+                }
                 factory.finishes.insert((until, id));
                 machine.job = Some(Job {
                     since,
                     until,
                     reservation,
                     battery,
+                    circuit,
                     maintenance,
                 });
             }
             factory.machines.insert(id, machine);
             factory.update_waiting(id);
         }
+        for (id, tank) in (0..).map(CircuitId).zip(&factory.circuits) {
+            factory.turns.extend(tank.turn().map(|date| (date, id)));
+        }
         Ok(factory)
     }
 }
 
-/// Toutes les machines, avec une alimentation commune et des batteries.
+/// Toutes les machines, avec une alimentation commune, des batteries et des circuits thermiques.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "FactoryImage", into = "FactoryImage")]
 pub struct Factory {
@@ -629,9 +747,37 @@ pub struct Factory {
     energy_done: Energy,
     energy_committed: Energy,
     batteries: Vec<Cell>,
-    /// Prochaine date où une batterie suffira à une machine qui l'attend, calculée à
-    /// la fin de chaque examen.
-    recharged: Option<SimTime>,
+    circuits: Vec<Tank>,
+    /// Prochain passage du seuil d'alerte de chaque circuit.
+    turns: BTreeSet<(SimTime, CircuitId)>,
+    /// Prochaine date où une batterie suffira, ou un circuit sera assez froid, pour une
+    /// machine qui l'attend. Calculée à la fin de chaque examen.
+    retry: Option<SimTime>,
+}
+
+fn index(number: u64) -> usize {
+    usize::try_from(number).unwrap_or(usize::MAX)
+}
+
+/// Change le débit d'un circuit à une date, et prévoit son prochain signal. Un signal
+/// prévu à cette date doit déjà être traité. Sans effet si le circuit est inconnu.
+fn adjust(
+    circuits: &mut [Tank],
+    turns: &mut BTreeSet<(SimTime, CircuitId)>,
+    id: CircuitId,
+    now: SimTime,
+    change: impl FnOnce(&mut Tank),
+) {
+    let Some(tank) = circuits.get_mut(index(id.0)) else {
+        return;
+    };
+    if let Some(date) = tank.turn() {
+        turns.remove(&(date, id));
+    }
+    tank.circuit.heat = tank.heat_at(now);
+    tank.since = now;
+    change(tank);
+    turns.extend(tank.turn().map(|date| (date, id)));
 }
 
 impl Factory {
@@ -651,6 +797,7 @@ impl Factory {
                 priority: 0,
                 keep_inputs: false,
                 battery: None,
+                link: None,
                 remaining: None,
                 job: None,
                 blocked: None,
@@ -762,6 +909,73 @@ impl Factory {
     /// Lit une batterie à une date.
     pub fn battery(&self, now: SimTime, id: BatteryId) -> Option<BatteryState> {
         self.cell(id).map(|cell| cell.at(now).state)
+    }
+
+    /// Ajoute un circuit thermique. Renvoie `None` si ses paliers ne sont pas dans l'ordre.
+    pub fn add_circuit(&mut self, now: SimTime, circuit: Circuit) -> Option<CircuitId> {
+        if !is_cooling(&circuit.cooling) {
+            return None;
+        }
+        // Un identifiant par circuit en mémoire : 64 bits suffisent toujours.
+        let id = CircuitId(self.circuits.len() as u64);
+        let tank = Tank {
+            since: now,
+            circuit,
+            produced: Power::default(),
+        };
+        self.turns.extend(tank.turn().map(|date| (date, id)));
+        self.circuits.push(tank);
+        Some(id)
+    }
+
+    /// Choisit le circuit qui reçoit la chaleur des prochains cycles d'une machine. Le
+    /// cycle en cours garde le sien. Renvoie `false` si la machine ou le circuit est inconnu.
+    pub fn set_circuit(&mut self, id: MachineId, link: Option<HeatLink>) -> bool {
+        let known = link.is_none_or(|link| self.tank(link.circuit).is_some());
+        match self.machines.get_mut(&id).filter(|_| known) {
+            Some(machine) => {
+                machine.link = link;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Fixe la chaleur versée par autre chose que les machines. Renvoie `None` si le
+    /// circuit est inconnu, sinon indique si elle a changé.
+    pub fn set_heat_load(&mut self, now: SimTime, id: CircuitId, power: Power) -> Option<bool> {
+        let changed = self.tank(id)?.circuit.load != power;
+        if changed {
+            adjust(&mut self.circuits, &mut self.turns, id, now, |tank| {
+                tank.circuit.load = power;
+            });
+        }
+        Some(changed)
+    }
+
+    /// Remplace les paliers d'un circuit, qui doivent être dans l'ordre : voir
+    /// [`is_cooling`]. Renvoie `None`, sans rien changer, si le circuit est inconnu ou
+    /// les paliers refusés, sinon indique s'ils ont changé.
+    pub fn set_cooling(&mut self, now: SimTime, id: CircuitId, cooling: Vec<CoolingStep>) -> Option<bool> {
+        let changed = self.tank(id)?.circuit.cooling != cooling;
+        if !is_cooling(&cooling) {
+            return None;
+        }
+        if changed {
+            adjust(&mut self.circuits, &mut self.turns, id, now, |tank| {
+                tank.circuit.cooling = cooling;
+            });
+        }
+        Some(changed)
+    }
+
+    /// Lit un circuit à une date.
+    pub fn circuit(&self, now: SimTime, id: CircuitId) -> Option<CircuitState> {
+        self.tank(id).map(|tank| tank.state(now))
+    }
+
+    fn tank(&self, id: CircuitId) -> Option<&Tank> {
+        self.circuits.get(index(id.0))
     }
 
     fn cell(&self, id: BatteryId) -> Option<Cell> {
@@ -879,12 +1093,16 @@ impl Factory {
     }
 
     /// Vérifie que chaque cycle en cours contient cette date et possède son propre
-    /// engagement, et que les batteries sont à jour. Utile après une lecture, quand les stocks viennent d'ailleurs.
+    /// engagement, et que les batteries et les circuits sont à jour. Utile après une lecture, quand
+    /// les stocks viennent d'ailleurs.
     pub fn agrees_with(&self, now: SimTime, stores: &Stores) -> bool {
         let mut seen = BTreeSet::new();
-        let batteries = self.batteries.iter().all(|cell| cell.since <= now)
-            && self.recharged.is_none_or(|date| now < date);
+        let batteries =
+            self.batteries.iter().all(|cell| cell.since <= now) && self.retry.is_none_or(|date| now < date);
+        let circuits = self.circuits.iter().all(|tank| tank.since <= now)
+            && self.next_alert().is_none_or(|date| now < date);
         batteries
+            && circuits
             && self.machines.values().all(|machine| {
                 machine.job.is_none_or(|job| {
                     let work = machine.work(job.maintenance);
@@ -917,10 +1135,15 @@ impl Factory {
         }
     }
 
-    /// Prochaine date où une batterie suffira à une machine qui l'attend : elle
-    /// mérite alors un nouvel examen.
-    pub fn next_recharge(&self) -> Option<SimTime> {
-        self.recharged
+    /// Prochaine date où une batterie suffira, ou un circuit sera assez froid, pour une
+    /// machine qui l'attend : elle mérite alors un nouvel examen.
+    pub fn next_retry(&self) -> Option<SimTime> {
+        self.retry
+    }
+
+    /// Prochaine date où un circuit passe son seuil d'alerte.
+    pub fn next_alert(&self) -> Option<SimTime> {
+        self.turns.first().map(|&(at, _)| at)
     }
 
     /// Date de la prochaine fin de cycle.
@@ -930,10 +1153,30 @@ impl Factory {
 
     /// Termine les cycles échus et range leurs produits, dans l'ordre des dates
     /// puis des machines. Une machine s'use à la fin d'un cycle, et redevient neuve à
-    /// la fin d'un entretien.
+    /// la fin d'un entretien. Signale aussi les circuits qui passent leur seuil d'alerte,
+    /// avant les fins de cycle de la même date.
     pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change> {
         let mut finished = Vec::new();
-        while let Some(&(at, id)) = self.finishes.first().filter(|(at, _)| *at <= now) {
+        loop {
+            let finish = self.finishes.first().copied().filter(|(at, _)| *at <= now);
+            let turn = self.turns.first().copied().filter(|(at, _)| *at <= now);
+            if let Some((at, id)) = turn
+                && finish.is_none_or(|(date, _)| at <= date)
+            {
+                let mut hot = false;
+                adjust(&mut self.circuits, &mut self.turns, id, at, |tank| {
+                    hot = tank.circuit.alert.is_some_and(|alert| tank.circuit.heat > alert);
+                });
+                finished.push(if hot {
+                    Change::Overheated(id)
+                } else {
+                    Change::Cooled(id)
+                });
+                continue;
+            }
+            let Some((at, id)) = finish else {
+                break;
+            };
             self.finishes.remove(&(at, id));
             let Some(machine) = self.machines.get_mut(&id) else {
                 continue;
@@ -960,6 +1203,12 @@ impl Factory {
                     .energy_done
                     .checked_add(recipe.power.during(recipe.duration))
                     .unwrap_or(self.energy_committed);
+            }
+            if let Some(circuit) = job.circuit {
+                let heat = recipe.released_heat();
+                adjust(&mut self.circuits, &mut self.turns, circuit, at, |tank| {
+                    tank.produced = tank.produced.checked_sub(heat).unwrap_or_default();
+                });
             }
             // L'engagement appartient à cette machine et ne se clôt qu'ici.
             let closed = stores.complete(job.reservation);
@@ -1014,6 +1263,22 @@ impl Factory {
             let ready = if worn { Err(Blocked::Worn) } else { Ok(()) };
             let plan = ready
                 .and_then(|()| supply.check(inputs, outputs, recipe, stores, &kept))
+                .and_then(|()| match machine.link {
+                    // Un entretien peut servir à réparer le refroidissement : il reste possible.
+                    Some(HeatLink {
+                        circuit,
+                        limit: Some(limit),
+                    }) if !maintenance => {
+                        let tank = self.circuits.get(index(circuit.0));
+                        let heat = tank.map_or_else(Energy::default, |tank| tank.heat_at(now));
+                        if heat > limit {
+                            Err(Blocked::Heat { heat, limit })
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    _ => Ok(()),
+                })
                 .and_then(|()| {
                     let until = now.checked_add(recipe.duration).ok_or(Blocked::Overflow)?;
                     let source = match &cell {
@@ -1025,6 +1290,14 @@ impl Factory {
                             .map(|(power, committed)| Source::Common(power, committed)),
                     }
                     .ok_or(Blocked::Overflow)?;
+                    let released = machine
+                        .link
+                        .and_then(|link| self.circuits.get(index(link.circuit.0)));
+                    if released
+                        .is_some_and(|tank| tank.produced.checked_add(recipe.released_heat()).is_none())
+                    {
+                        return Err(Blocked::Overflow);
+                    }
                     let reservation = stores.reserve(inputs, outputs).map_err(Blocked::Stores)?;
                     Ok((until, source, reservation))
                 });
@@ -1041,6 +1314,13 @@ impl Factory {
                             self.energy_committed = committed;
                         }
                     }
+                    let circuit = machine.link.map(|link| link.circuit);
+                    if let Some(circuit) = circuit {
+                        let heat = recipe.released_heat();
+                        adjust(&mut self.circuits, &mut self.turns, circuit, now, |tank| {
+                            tank.produced = tank.produced.checked_add(heat).unwrap_or(tank.produced);
+                        });
+                    }
                     if !maintenance {
                         machine.remaining = machine.remaining.map(|left| left - 1);
                     }
@@ -1053,6 +1333,7 @@ impl Factory {
                         until,
                         reservation,
                         battery: machine.battery,
+                        circuit,
                         maintenance,
                     });
                     self.finishes.insert((until, id));
@@ -1074,25 +1355,26 @@ impl Factory {
             }
             machine.is_waiting()
         });
-        self.plan_recharge();
+        self.plan_retry();
         changes
     }
 
-    /// Cherche la première batterie qui suffira à une machine bloquée par elle. Les
+    /// Cherche la première date où une batterie ou un circuit ne bloquera plus une machine. Les
     /// débits ne changent pas avant le prochain examen : cette date reste juste.
-    fn plan_recharge(&mut self) {
-        self.recharged = None;
-        if self.batteries.is_empty() {
+    fn plan_retry(&mut self) {
+        self.retry = None;
+        if self.batteries.is_empty() && self.circuits.is_empty() {
             return;
         }
         let dates = self.waiting.iter().filter_map(|(_, id)| {
             let machine = self.machines.get(id)?;
-            let Some(Blocked::Battery { needed, .. }) = machine.blocked else {
-                return None;
-            };
-            self.cell(machine.battery?)?.ready_at(needed)
+            match machine.blocked? {
+                Blocked::Battery { needed, .. } => self.cell(machine.battery?)?.ready_at(needed),
+                Blocked::Heat { limit, .. } => self.tank(machine.link?.circuit)?.crossing(limit, false),
+                _ => None,
+            }
         });
-        self.recharged = dates.min();
+        self.retry = dates.min();
     }
 }
 

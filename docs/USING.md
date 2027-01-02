@@ -26,6 +26,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Store things, reserve them, move them | `resources::Stores`, or `Engine::stores_mut` |
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
 | Run machines on a battery | `industry::Battery` and `Engine::set_battery` |
+| Heat machines up and cool them | `industry::Circuit` and `Engine::set_circuit` |
 | Wear machines out and maintain them | `industry::Maintenance` and `Engine::set_maintenance` |
 | Receive goods at random dates | `Engine::add_source` |
 | Draw at random in your own rules | `engine::Random` |
@@ -255,7 +256,7 @@ assert_eq!(errors[1].to_string(), "docks.toml:4: dock[0].position_km: expected t
 
 The tables are those of the `toml` crate. To name their types in your own functions, depend on the same major version as the engine.
 
-A recipe may use resources of another file. `power_w` is optional. `resources` and `recipes` list every definition in the order of the keys. A `ResourceId` may change when the content changes. In your own files, save the keys, never these identifiers.
+A recipe may use resources of another file. `power_w` is optional, and so is `heat_w`: see [Heat](#heat). `resources` and `recipes` list every definition in the order of the keys. A `ResourceId` may change when the content changes. In your own files, save the keys, never these identifiers.
 
 ## Run machines
 
@@ -279,6 +280,7 @@ let recipe = Recipe {
     outputs: vec![(chair, 1)],
     duration: SimDuration::from_secs(10).unwrap(),
     power: Power::from_watts(500).unwrap(),
+    heat: None,
 };
 engine.set_power_limit(Power::from_watts(800)); // shared by all machines; `None` means no limit
 let saw = engine.add_machine(recipe, shelf, shelf); // takes from, puts into
@@ -302,7 +304,7 @@ assert!(matches!(
 engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap();
 ```
 
-- At one date, the order is: cycles that end, random deliveries, appointments, commands, periodic systems, then cycles that start. Machines go by priority, the smallest number first, then in the order you added them: the first one gets the last piece.
+- At one date, the order is: heat alerts, cycles that end, random deliveries, appointments, commands, periodic systems, then cycles that start. Machines go by priority, the smallest number first, then in the order you added them: the first one gets the last piece.
 - Inputs are reserved at the start and leave the stock at the end, when the outputs appear.
 - `Event::Blocked` comes once for each cause. A new delivery or a finished cycle wakes the machine by itself.
 - During the simulation, move goods with `Command::Transfer`: it is dated, so a replay gives the same result. It answers with `Event::Transferred` or `Event::Refused`. For several goods at once, or an exchange, use `Command::TransferAll(vec![(line, to), ...])`: all the moves are done in the order given, or none. Each one may use the space freed by the ones before it, so unload first. `Stores::transfer_all` does the same between two runs.
@@ -337,6 +339,7 @@ let dig = Recipe {
     outputs: vec![(ore, 1)],
     duration: SimDuration::from_secs(10).unwrap(),
     power: Power::from_watts(100).unwrap(), // 1,000 J for each cycle
+    heat: None,
 };
 let robot = engine.add_machine(dig, hold, hold);
 let battery = engine.add_battery(Battery {
@@ -371,6 +374,62 @@ assert_eq!(started, Some(SimTime(50 * SECOND)));
 - Machines that share a battery start by priority, as usual, but nothing is kept for a machine that waits: small cycles may keep a larger one waiting. Give each robot its own battery to avoid this.
 - `set_battery` applies to the next cycles. A cycle in progress keeps its source.
 
+### Heat
+
+Machines can share a heat circuit: their cycles pour heat into it, and its radiators take the heat away. Each machine has its own limit, so the drill stops long before the life support.
+
+```rust
+use simwright::engine::{Command, Engine, Event, SimDuration, SimTime};
+use simwright::industry::{Blocked, Circuit, CoolingStep, HeatLink, Recipe};
+use simwright::resources::ResourceId;
+use simwright::units::{Energy, Power};
+
+const SECOND: u64 = 1_000_000_000;
+let watts = |value| Power::from_watts(value).unwrap();
+let ore = ResourceId(1);
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let hold = engine.stores_mut().add_inventory().unwrap();
+engine.stores_mut().open(hold, ore, 100, 0).unwrap();
+let drill = engine.add_machine(Recipe {
+    inputs: vec![],
+    outputs: vec![(ore, 1)],
+    duration: SimDuration::from_secs(10).unwrap(),
+    power: watts(1_500),
+    heat: None, // all the power becomes heat
+}, hold, hold);
+
+let two_wings = vec![CoolingStep { from: Energy::from_joules(0), power: watts(1_000) }];
+let one_wing = vec![CoolingStep { from: Energy::from_joules(0), power: watts(500) }];
+let circuit = engine.add_circuit(Circuit {
+    heat: Energy::default(), // cold
+    load: Power::default(),  // heat from anything that is not a machine
+    cooling: two_wings,
+    alert: Some(Energy::from_joules(6_000)),
+}).unwrap();
+let limit = Some(Energy::from_joules(5_000)); // `None`: it never stops for heat
+engine.set_circuit(drill, Some(HeatLink { circuit, limit })).unwrap();
+
+// A wing is lost during the first cycle.
+engine.submit(SimTime(5 * SECOND), Command::SetCooling { circuit, cooling: one_wing }).unwrap();
+let mut log = Vec::new();
+engine.run_until(SimTime(15 * SECOND), |at, event| log.push((at.0 / SECOND, event))).unwrap();
+assert!(log.contains(&(8, Event::Overheated(circuit))));
+assert!(log.contains(&(10, Event::Finished(drill)))); // a cycle always ends
+assert!(log.iter().any(|(at, event)| *at == 10 && matches!(event, Event::Blocked(_, Blocked::Heat { .. }))));
+assert!(log.contains(&(13, Event::Cooled(circuit))));
+assert!(log.contains(&(15, Event::Started(drill)))); // cold enough: 5,000 J
+```
+
+- The engine counts heat in joules above a cold state that you choose. For a temperature, divide by the heat capacity of your circuit, in J/K, and add the cold temperature.
+- **A cycle in progress always ends**, so the heat can go above the limit of a machine until then. Keep the cycles of hot machines short. Above its limit, a machine does not start a cycle; it starts by itself as soon as the heat is back at the limit.
+- `cooling` is a table: from this heat, this power is taken away. Compute it from your own law, such as radiation in space or exchange with water, with as many steps as you need. The heats must increase and the powers must not decrease: `is_cooling` checks it. Below the first step, nothing is taken away.
+- When the power received lies between two steps, the heat stays exactly at the boundary. `circuit` gives the heat, the power received from machines (`produced`) and from elsewhere (`load`), and the power `evacuated`. `is_hot` tells whether the heat is above the alert.
+- `Event::Overheated` and `Event::Cooled` come when the heat goes above `alert` and when it is no longer above. A circuit that is already hot when you add it gives no event.
+- A recipe may give another heat than its power with `heat: Some(power)`, or `heat_w` in a content file: less when the energy leaves with the product, more when the reaction itself gives heat.
+- `Command::SetHeatLoad(circuit, power)` sets the heat of an engine, a crew or the sun, with `Event::HeatLoadChanged`. `Command::SetCooling` answers with `Event::CoolingChanged`. `set_heat_load` and `set_cooling` do the same between two runs.
+- A maintenance can start even when the circuit is too hot, because it may be the repair of the radiators. Its recipe also gives heat.
+- `set_circuit` applies to the next cycles. Circuits do not exchange heat with each other.
+
 ### Wear and maintenance
 
 A machine can wear out: one unit for each finished cycle. At the limit it stops, and waits for a maintenance. There is no random failure: the same game gives the same dates.
@@ -393,12 +452,14 @@ let dig = Recipe {
     outputs: vec![(ore, 1)],
     duration: SimDuration::from_secs(10).unwrap(),
     power: Power::default(),
+    heat: None,
 };
 let repair = Recipe {
     inputs: vec![(part, 2)],
     outputs: vec![], // or what is left of the old parts
     duration: SimDuration::from_secs(30).unwrap(),
     power: Power::default(),
+    heat: None,
 };
 let drill = engine.add_machine(dig, hold, hold);
 engine.set_maintenance(drill, Some(Maintenance {
@@ -529,10 +590,11 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `source = { source, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
 - A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). A machine uses it with `battery = "<battery>"`.
+- A heat circuit is a table of `[[circuits]]`, with `id`, `cooling = [{ from_j, power_w }]`, `heat_j` and `load_w` (0 by default) and `alert_j` (no alert by default). `from_j` is 0 by default. A machine uses it with `circuit = "<circuit>"`, and `heat_limit_j` if it must stop when the circuit is too hot.
 - A machine wears out with `maintenance = { limit, wear, recipe, repair, from, to }`. `repair` is optional, `wear` is 0 and `to` is the same inventory as `from` by default.
 - Random deliveries are tables of `[[sources]]`, with `id`, `seed`, `shortest_seconds`, `longest_seconds`, `to` and `lots = [{ resource, least, most, weight }]`. `weight` is 1 by default. The key of a source is part of its seed, so two sources may share the same `seed`.
 - Errors have the same form as those of the content files. An unknown field is an error.
@@ -642,6 +704,7 @@ let dig = Recipe {
     outputs: vec![(ore, 1)],
     duration: second,
     power: Power::from_watts(100).unwrap(),
+    heat: None,
 };
 let robot = game.add_machine(dig, yard, yard);
 let battery = game.add_battery(Battery {
@@ -660,7 +723,7 @@ let replayed = game.journal().replay(|_, _| {}).unwrap();
 assert!(replayed.same_world(game.engine()));
 ```
 
-- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
+- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
 - A new machine starts at the next advance, at the current date. Make all its settings before that advance. With `set_cycles(machine, Some(0))`, it waits.
 - To add something at a given date, take an appointment with `schedule`, advance to this date, then add it.
 - `open` may bring an initial stock out of nothing. To pay for a purchase or move goods, use `Command::Transfer`.

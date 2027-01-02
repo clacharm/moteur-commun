@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use sim_content::reader::{Reader, is_key, join};
 use sim_content::{Catalog, Diagnostic, Problem};
 use sim_engine::{Command, Engine, Error, Lot, Random, SimDuration, SimTime, Source, SourceId};
-use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
+use sim_industry::{
+    Battery, BatteryId, Circuit, CircuitId, CoolingStep, HeatLink, MachineId, Maintenance, Recipe, is_cooling,
+};
 use sim_resources::{InventoryId, Line, Refusal, ResourceId};
 use sim_units::{Energy, Power};
 use toml::de::DeTable;
@@ -36,6 +38,9 @@ pub struct Names {
     /// Batteries. Absentes des noms enregistrés avant leur arrivée.
     #[serde(default)]
     pub batteries: BTreeMap<String, BatteryId>,
+    /// Circuits thermiques. Absents des noms enregistrés avant leur arrivée.
+    #[serde(default)]
+    pub circuits: BTreeMap<String, CircuitId>,
     /// Sources d'arrivages. Absentes des noms enregistrés avant leur arrivée.
     #[serde(default)]
     pub sources: BTreeMap<String, SourceId>,
@@ -48,7 +53,7 @@ pub struct Scenario {
     pub key: String,
     /// Simulation à la date 0, prête à avancer.
     pub engine: Engine,
-    /// Noms des lieux, des machines, des batteries et des sources.
+    /// Noms des lieux, des machines, des batteries, des circuits et des sources.
     pub names: Names,
 }
 
@@ -65,6 +70,7 @@ impl Scenario {
             places: BTreeMap::new(),
             machines: BTreeMap::new(),
             batteries: BTreeMap::new(),
+            circuits: BTreeMap::new(),
             sources: BTreeMap::new(),
         }
         .scenario();
@@ -94,6 +100,7 @@ struct Builder<'a> {
     places: BTreeMap<String, (usize, Option<InventoryId>)>,
     machines: BTreeMap<String, (usize, Option<MachineId>)>,
     batteries: BTreeMap<String, (usize, Option<BatteryId>)>,
+    circuits: BTreeMap<String, (usize, Option<CircuitId>)>,
     sources: BTreeMap<String, (usize, Option<SourceId>)>,
 }
 
@@ -116,6 +123,7 @@ impl Builder<'_> {
                 "energy_budget_j",
                 "inventories",
                 "batteries",
+                "circuits",
                 "machines",
                 "sources",
                 "commands",
@@ -136,6 +144,10 @@ impl Builder<'_> {
             let path = &path;
             self.battery(Item { table, at, path }, &mut engine);
         }
+        for (at, path, table) in self.reader.tables(&root, "", "circuits") {
+            let path = &path;
+            self.circuit(Item { table, at, path }, &mut engine);
+        }
         for (at, path, table) in self.reader.tables(&root, "", "machines") {
             let path = &path;
             self.machine(Item { table, at, path }, &mut engine);
@@ -155,6 +167,7 @@ impl Builder<'_> {
                 inventories: known(self.places),
                 machines: known(self.machines),
                 batteries: known(self.batteries),
+                circuits: known(self.circuits),
                 sources: known(self.sources),
             },
         })
@@ -237,6 +250,67 @@ impl Builder<'_> {
         if let Some(key) = key {
             self.declare(item, &key, |builder| &mut builder.batteries, id);
         }
+    }
+
+    /// Sans `heat_j` ni `load_w`, le circuit est froid et ne reçoit que la chaleur des machines.
+    fn circuit(&mut self, item: Item<'_>, engine: &mut Engine) {
+        self.reader.only(
+            item.table,
+            item.path,
+            &["id", "heat_j", "load_w", "alert_j", "cooling"],
+        );
+        let key = self.key(item, "id");
+        let joules = |value| Some(Energy::from_joules(value));
+        let heat = self.optional(item, "heat_j", joules).unwrap_or_default();
+        let load = self
+            .optional(item, "load_w", Power::from_watts)
+            .unwrap_or_default();
+        let alert = self.optional(item, "alert_j", joules);
+        let circuit = self.cooling(item, "cooling").map(|cooling| Circuit {
+            heat,
+            load,
+            cooling,
+            alert,
+        });
+        let id = circuit.and_then(|circuit| engine.add_circuit(circuit).ok());
+        if let Some(key) = key {
+            self.declare(item, &key, |builder| &mut builder.circuits, id);
+        }
+    }
+
+    /// Liste de paliers. Sans `from_j`, un palier s'applique dès le circuit froid.
+    fn cooling(&mut self, item: Item<'_>, name: &str) -> Option<Vec<CoolingStep>> {
+        self.reader.field(item.table, item.at, item.path, name)?;
+        let tables = self.reader.tables(item.table, item.path, name);
+        let steps: Vec<_> = tables
+            .iter()
+            .filter_map(|(at, path, table)| {
+                let step = Item { table, at: *at, path };
+                self.reader.only(table, path, &["from_j", "power_w"]);
+                let from = if table.contains_key("from_j") {
+                    self.optional(step, "from_j", |value| Some(Energy::from_joules(value)))
+                } else {
+                    Some(Energy::default())
+                };
+                let power = self.reader.number(table, *at, path, "power_w", Power::from_watts);
+                Some(CoolingStep {
+                    from: from?,
+                    power: power?,
+                })
+            })
+            .collect();
+        if steps.len() != tables.len() {
+            return None;
+        }
+        if !is_cooling(&steps) {
+            self.expected(
+                item,
+                name,
+                "steps in order, each one cooling at least as much as the one before",
+            );
+            return None;
+        }
+        Some(steps)
     }
 
     fn source(&mut self, item: Item<'_>, engine: &mut Engine) {
@@ -331,6 +405,8 @@ impl Builder<'_> {
                 "priority",
                 "keep_inputs",
                 "battery",
+                "circuit",
+                "heat_limit_j",
                 "maintenance",
             ],
         );
@@ -348,6 +424,16 @@ impl Builder<'_> {
             .contains_key("battery")
             .then(|| self.find(item, "battery", |builder| &builder.batteries))
             .flatten();
+        let limit = self.optional(item, "heat_limit_j", |value| Some(Energy::from_joules(value)));
+        let link = if item.table.contains_key("circuit") {
+            self.find(item, "circuit", |builder| &builder.circuits)
+                .map(|circuit| HeatLink { circuit, limit })
+        } else {
+            if item.table.contains_key("heat_limit_j") {
+                self.expected(item, "heat_limit_j", "a heat circuit for this limit");
+            }
+            None
+        };
         let path = &join(item.path, "maintenance");
         let maintenance = self
             .details(item, "maintenance", path)
@@ -370,6 +456,7 @@ impl Builder<'_> {
                 .and_then(|()| engine.set_priority(machine, priority))
                 .and_then(|()| engine.set_keep_inputs(machine, keep))
                 .and_then(|()| engine.set_battery(machine, battery))
+                .and_then(|()| engine.set_circuit(machine, link))
                 .and_then(|()| engine.set_maintenance(machine, maintenance))
                 .is_ok()
                 .then_some(machine);
@@ -434,7 +521,7 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 10] = [
+        const ACTIONS: [&str; 12] = [
             "start",
             "stop",
             "maintain",
@@ -443,6 +530,8 @@ impl Builder<'_> {
             "cycles",
             "keep_inputs",
             "recharge",
+            "heat_load",
+            "cooling",
             "source",
             "transfer",
         ];
@@ -459,6 +548,8 @@ impl Builder<'_> {
                 "cycles",
                 "keep_inputs",
                 "recharge",
+                "heat_load",
+                "cooling",
                 "source",
                 "transfer",
             ],
@@ -476,6 +567,29 @@ impl Builder<'_> {
         let command = match chosen[..] {
             ["transfer"] => self.transfer(item),
             ["recharge"] => self.recharge(item),
+            ["heat_load"] => {
+                let path = &join(item.path, "heat_load");
+                self.details(item, "heat_load", path).and_then(|item| {
+                    self.reader.only(item.table, path, &["circuit", "power_w"]);
+                    let circuit = self.find(item, "circuit", |builder| &builder.circuits);
+                    let power = self
+                        .reader
+                        .number(item.table, item.at, path, "power_w", Power::from_watts);
+                    Some(Command::SetHeatLoad(circuit?, power?))
+                })
+            }
+            ["cooling"] => {
+                let path = &join(item.path, "cooling");
+                self.details(item, "cooling", path).and_then(|item| {
+                    self.reader.only(item.table, path, &["circuit", "steps"]);
+                    let circuit = self.find(item, "circuit", |builder| &builder.circuits);
+                    let cooling = self.cooling(item, "steps");
+                    Some(Command::SetCooling {
+                        circuit: circuit?,
+                        cooling: cooling?,
+                    })
+                })
+            }
             ["source"] => {
                 let path = &join(item.path, "source");
                 self.details(item, "source", path).and_then(|item| {
@@ -503,7 +617,7 @@ impl Builder<'_> {
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, source and transfer",
+                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, heat_load, cooling, source and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None

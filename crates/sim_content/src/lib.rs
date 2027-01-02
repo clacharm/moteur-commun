@@ -219,6 +219,7 @@ impl Catalog {
                 outputs: resolve(value.outputs),
                 duration: value.duration,
                 power: value.power,
+                heat: value.heat,
             };
             catalog.recipes.insert(key, recipe);
         }
@@ -274,6 +275,7 @@ struct Draft {
     outputs: Vec<Amount>,
     duration: SimDuration,
     power: Power,
+    heat: Option<Power>,
 }
 
 struct Amount {
@@ -336,13 +338,19 @@ impl Reader<'_> {
         self.only(
             table,
             path,
-            &["id", "duration_seconds", "power_w", "inputs", "outputs"],
+            &["id", "duration_seconds", "power_w", "heat_w", "inputs", "outputs"],
         );
         let key = self.text(table, at, path, "id", is_key, "a key such as \"workshop:plank\"");
         let duration = self.number(table, at, path, "duration_seconds", SimDuration::from_secs);
         let power = match table.get("power_w") {
             None => Some(Power::default()),
             Some(_) => self.number(table, at, path, "power_w", Power::from_watts),
+        };
+        let heat = match table.get("heat_w") {
+            None => Some(None),
+            Some(_) => self
+                .number(table, at, path, "heat_w", Power::from_watts)
+                .map(Some),
         };
         let inputs = self.amounts(table, path, "inputs");
         let outputs = self.amounts(table, path, "outputs");
@@ -354,6 +362,7 @@ impl Reader<'_> {
             outputs,
             duration: duration?,
             power: power?,
+            heat: heat?,
         };
         Some((key?, draft))
     }

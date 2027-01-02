@@ -34,6 +34,7 @@ fn mine(parts: u64) -> Mine {
             outputs: vec![(ORE, 1)],
             duration: SimDuration::from_secs(10).unwrap(),
             power: Power::from_watts(100).unwrap(),
+            heat: None,
         },
         hold,
         hold,
@@ -51,6 +52,7 @@ fn care(hold: InventoryId, wear: u64) -> Maintenance {
             outputs: vec![(SCRAP, 1)],
             duration: SimDuration::from_secs(30).unwrap(),
             power: Power::from_watts(20).unwrap(),
+            heat: None,
         },
         repair: None,
         from: hold,
@@ -294,6 +296,7 @@ fn a_new_recipe_keeps_the_wear_and_waits_for_the_cycle() {
         outputs: vec![(SCRAP, 4)],
         duration: SimDuration::from_secs(5).unwrap(),
         power: Power::default(),
+        heat: None,
     };
     let change = |recipe: &Recipe| Command::SetRecipe {
         machine: drill,

@@ -238,3 +238,16 @@ fn a_list_of_signed_numbers_has_an_exact_size() {
         assert_eq!(read(wrong), (None, vec![expected]), "{wrong}");
     }
 }
+
+#[test]
+fn a_recipe_may_give_another_heat_than_its_power() {
+    let load = |extra: &str| {
+        let text = format!(
+            "schema_version = 1\n[[resources]]\nid = \"a:b\"\nunit = \"piece\"\n[[recipes]]\nid = \"a:c\"\nduration_seconds = 1\npower_w = 9\noutputs = [{{ resource = \"a:b\", quantity = 1 }}]\n{extra}"
+        );
+        Catalog::load([("a.toml", text.as_str())]).map(|found| found.recipe("a:c").unwrap().heat)
+    };
+    assert_eq!(load(""), Ok(None));
+    assert_eq!(load("heat_w = 0"), Ok(Some(sim_units::Power::default())));
+    assert!(load("heat_w = -1").unwrap_err()[0].path.ends_with("heat_w"));
+}
