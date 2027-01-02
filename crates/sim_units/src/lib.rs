@@ -119,6 +119,16 @@ impl Energy {
         Self(u128::from(value) * PICOJOULES)
     }
 
+    /// Énergie exacte en picojoules.
+    pub const fn from_picojoules(value: u128) -> Self {
+        Self(value)
+    }
+
+    /// Nombre exact de picojoules.
+    pub const fn picojoules(self) -> u128 {
+        self.0
+    }
+
     /// Joules entiers et reste en picojoules.
     pub fn joules(self) -> (u128, u128) {
         (self.0 / PICOJOULES, self.0 % PICOJOULES)

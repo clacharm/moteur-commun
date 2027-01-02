@@ -31,6 +31,7 @@ impl Shop {
             outputs: vec![(PRODUCT, 1)],
             duration: SimDuration::from_secs(10).unwrap(),
             power: Power::from_watts(1_000).unwrap(),
+            heat: None,
         };
         let machines = (0..machines)
             .map(|_| engine.add_machine(recipe.clone(), yard, shelf))
@@ -343,6 +344,7 @@ fn two_recipes_share_one_tool() {
             outputs: vec![(tool, 1), (product, 1)],
             duration: SimDuration::from_secs(minutes * 60).unwrap(),
             power: Power::default(),
+            heat: None,
         };
         let machine = engine.add_machine(recipe, place, place);
         engine.set_cycles(machine, Some(1)).unwrap();
@@ -483,6 +485,7 @@ fn toys(axles: u64, keep: bool) -> Shop {
                 outputs: vec![output, (BENCH, 1)],
                 duration: SimDuration::from_secs(10).unwrap(),
                 power: Power::from_watts(1).unwrap(),
+                heat: None,
             };
             engine.add_machine(recipe, yard, yard)
         })
@@ -592,6 +595,7 @@ fn two_machines_that_keep_parts_never_block_each_other() {
                 outputs: vec![(PRODUCT, 1)],
                 duration: SimDuration::from_secs(10).unwrap(),
                 power: Power::from_watts(1).unwrap(),
+                heat: None,
             };
             let machine = engine.add_machine(recipe, yard, yard);
             engine.set_keep_inputs(machine, true).unwrap();

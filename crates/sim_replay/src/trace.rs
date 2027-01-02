@@ -87,6 +87,10 @@ fn describe(event: Event) -> (u64, u64, u64) {
             ..
         } => (19, source.number(), mix(delivered, lost)),
         Event::SourceChanged(id, enabled) => (20, id.number(), enabled.into()),
+        Event::Overheated(id) => (21, id.number(), 0),
+        Event::Cooled(id) => (22, id.number(), 0),
+        Event::HeatLoadChanged(id, power) => (23, id.number(), power.milliwatts()),
+        Event::CoolingChanged(id) => (24, id.number(), 0),
     }
 }
 

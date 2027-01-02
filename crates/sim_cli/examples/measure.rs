@@ -71,6 +71,7 @@ fn main() {
                     outputs: vec![(part, 1)],
                     duration: period(index),
                     power: Power::from_watts(1).unwrap(),
+                    heat: None,
                 };
                 engine.add_machine(recipe, place, place);
             }

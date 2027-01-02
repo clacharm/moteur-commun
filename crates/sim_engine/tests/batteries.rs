@@ -24,6 +24,7 @@ fn dig() -> Recipe {
         outputs: vec![(ORE, 1)],
         duration: SimDuration::from_secs(10).unwrap(),
         power: watts(100),
+        heat: None,
     }
 }
 

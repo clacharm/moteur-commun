@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use sim_core::{Key, Phase, Scheduler};
 pub use sim_core::{Random, Sequence, SimDuration, SimTime};
 use sim_industry::{
-    Battery, BatteryId, BatteryState, Blocked, Change, Factory, MachineId, Maintenance, Recipe, Status, Wear,
+    Battery, BatteryId, BatteryState, Blocked, Change, Circuit, CircuitId, CircuitState, CoolingStep,
+    Factory, HeatLink, MachineId, Maintenance, Recipe, Status, Wear, is_cooling,
 };
 use sim_resources::{InventoryId, Line, Refusal, ResourceId, Stores};
 use sim_units::{Energy, Power};
@@ -63,6 +64,15 @@ pub enum Command {
     },
     /// Fixe la puissance de recharge d'une batterie. Nulle : la batterie est débranchée.
     SetRecharge(BatteryId, Power),
+    /// Fixe la chaleur versée dans un circuit par autre chose que les machines.
+    SetHeatLoad(CircuitId, Power),
+    /// Remplace les paliers de refroidissement d'un circuit, par exemple après une panne.
+    SetCooling {
+        /// Circuit concerné.
+        circuit: CircuitId,
+        /// Nouveaux paliers. Voir [`Circuit::cooling`].
+        cooling: Vec<CoolingStep>,
+    },
     /// Change la recette et les lieux d'une machine. Le cycle en cours se termine.
     SetRecipe {
         /// Machine concernée.
@@ -102,6 +112,8 @@ impl Command {
             | Self::SetPriority(..)
             | Self::SetKeepInputs(..)
             | Self::SetRecharge(..)
+            | Self::SetHeatLoad(..)
+            | Self::SetCooling { .. }
             | Self::Maintain(_)
             | Self::SetSource(..)
             | Self::SetCycles { .. } => {}
@@ -142,6 +154,14 @@ pub enum Event {
     RecipeChanged(MachineId),
     /// La puissance de recharge d'une batterie a changé.
     RechargeChanged(BatteryId, Power),
+    /// La chaleur d'un circuit dépasse son seuil d'alerte.
+    Overheated(CircuitId),
+    /// La chaleur d'un circuit ne dépasse plus son seuil d'alerte.
+    Cooled(CircuitId),
+    /// La chaleur versée par autre chose que les machines a changé.
+    HeatLoadChanged(CircuitId, Power),
+    /// Les paliers de refroidissement d'un circuit ont changé.
+    CoolingChanged(CircuitId),
     /// Un arrivage a été livré. Ce qui ne tenait pas est perdu.
     Arrived {
         /// Source de l'arrivage.
@@ -169,6 +189,8 @@ impl From<Change> for Event {
             Change::MaintenanceStarted(id) => Self::MaintenanceStarted(id),
             Change::MaintenanceFinished(id) => Self::MaintenanceFinished(id),
             Change::Blocked(id, cause) => Self::Blocked(id, cause),
+            Change::Overheated(id) => Self::Overheated(id),
+            Change::Cooled(id) => Self::Cooled(id),
         }
     }
 }
@@ -194,6 +216,10 @@ pub enum Error {
     UnknownMachine,
     /// La batterie demandée est absente.
     UnknownBattery,
+    /// Le circuit thermique demandé est absent.
+    UnknownCircuit,
+    /// Les paliers de refroidissement ne sont pas dans l'ordre.
+    InvalidCooling,
     /// Cette machine n'a pas d'entretien.
     NoMaintenance,
     /// Un entretien est en cours.
@@ -223,6 +249,8 @@ impl Error {
             Self::UnknownSystem => "engine.error.unknown_system",
             Self::UnknownMachine => "engine.error.unknown_machine",
             Self::UnknownBattery => "engine.error.unknown_battery",
+            Self::UnknownCircuit => "engine.error.unknown_circuit",
+            Self::InvalidCooling => "engine.error.invalid_cooling",
             Self::NoMaintenance => "engine.error.no_maintenance",
             Self::MaintenanceRunning => "engine.error.maintenance_running",
             Self::UnknownSource => "engine.error.unknown_source",
@@ -244,6 +272,8 @@ impl std::fmt::Display for Error {
             Self::UnknownSystem => "système inconnu",
             Self::UnknownMachine => "machine inconnue",
             Self::UnknownBattery => "batterie inconnue",
+            Self::UnknownCircuit => "circuit thermique inconnu",
+            Self::InvalidCooling => "paliers de refroidissement mal ordonnés",
             Self::NoMaintenance => "cette machine n’a pas d’entretien",
             Self::MaintenanceRunning => "entretien en cours",
             Self::UnknownSource => "source d’arrivages inconnue",
@@ -559,6 +589,14 @@ impl Engine {
             Command::SetRecharge(id, _) if self.battery(id).is_none() => {
                 return Err(Error::UnknownBattery);
             }
+            Command::SetHeatLoad(id, _) | Command::SetCooling { circuit: id, .. }
+                if self.circuit(id).is_none() =>
+            {
+                return Err(Error::UnknownCircuit);
+            }
+            Command::SetCooling { ref cooling, .. } if !is_cooling(cooling) => {
+                return Err(Error::InvalidCooling);
+            }
             _ => {}
         }
         self.agenda
@@ -772,6 +810,72 @@ impl Engine {
         self.factory.battery(self.now, id)
     }
 
+    /// Ajoute un circuit thermique, qui reçoit la chaleur d'une ou plusieurs machines.
+    /// Voir [`Engine::set_circuit`]. Une chaleur de départ déjà au-dessus du seuil
+    /// d'alerte ne donne pas d'événement.
+    ///
+    /// # Errors
+    /// Refuse des paliers qui ne sont pas dans l'ordre.
+    pub fn add_circuit(&mut self, circuit: Circuit) -> Result<CircuitId, Error> {
+        self.factory
+            .add_circuit(self.now, circuit)
+            .ok_or(Error::InvalidCooling)
+    }
+
+    /// Relie une machine à un circuit thermique, ou à aucun avec `None`. Ses cycles y
+    /// versent leur chaleur. Au-dessus de la limite de la machine, elle ne commence plus
+    /// de cycle, avec la cause [`Blocked::Heat`], et repart dès que le circuit est
+    /// assez froid. Un cycle commencé se termine toujours, et un entretien reste possible.
+    /// Un cycle en cours garde son circuit.
+    ///
+    /// # Errors
+    /// Refuse une machine ou un circuit inconnu.
+    pub fn set_circuit(&mut self, id: MachineId, link: Option<HeatLink>) -> Result<(), Error> {
+        if link.is_some_and(|link| self.circuit(link.circuit).is_none()) {
+            return Err(Error::UnknownCircuit);
+        }
+        if !self.factory.set_circuit(id, link) {
+            return Err(Error::UnknownMachine);
+        }
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Fixe la chaleur versée dans un circuit par autre chose que les machines : un
+    /// moteur, un habitat, le soleil. Pendant la simulation, préférer
+    /// [`Command::SetHeatLoad`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse un circuit inconnu.
+    pub fn set_heat_load(&mut self, id: CircuitId, power: Power) -> Result<(), Error> {
+        let changed = self
+            .factory
+            .set_heat_load(self.now, id, power)
+            .ok_or(Error::UnknownCircuit)?;
+        self.changed |= changed;
+        Ok(())
+    }
+
+    /// Remplace les paliers de refroidissement d'un circuit. Pendant la simulation,
+    /// préférer [`Command::SetCooling`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse un circuit inconnu, ou des paliers qui ne sont pas dans l'ordre.
+    pub fn set_cooling(&mut self, id: CircuitId, cooling: Vec<CoolingStep>) -> Result<(), Error> {
+        self.circuit(id).ok_or(Error::UnknownCircuit)?;
+        let changed = self
+            .factory
+            .set_cooling(self.now, id, cooling)
+            .ok_or(Error::InvalidCooling)?;
+        self.changed |= changed;
+        Ok(())
+    }
+
+    /// Lit un circuit thermique à la date courante.
+    pub fn circuit(&self, id: CircuitId) -> Option<CircuitState> {
+        self.factory.circuit(self.now, id)
+    }
+
     /// Lit l'état d'une machine.
     pub fn machine(&self, id: MachineId) -> Option<Status> {
         self.factory.status(id)
@@ -843,7 +947,9 @@ impl Engine {
             return Err("the time remainder is too large");
         }
         if !self.factory.agrees_with(self.now, &self.stores) {
-            return Err("a running cycle or a battery does not match the date or its reservation");
+            return Err(
+                "a running cycle, a battery or a heat circuit does not match the date or its reservation",
+            );
         }
         if self.sources.next_date().is_some_and(|next| next <= self.now) {
             return Err("an arrival is planned at a closed date");
@@ -865,6 +971,10 @@ impl Engine {
                 ) => self.factory.status(id).is_some(),
                 Action::Apply(Command::SetSource(id, _)) => self.source(id).is_some(),
                 Action::Apply(Command::SetRecharge(id, _)) => self.battery(id).is_some(),
+                Action::Apply(Command::SetHeatLoad(id, _)) => self.circuit(id).is_some(),
+                Action::Apply(Command::SetCooling { circuit, ref cooling }) => {
+                    self.circuit(circuit).is_some() && is_cooling(cooling)
+                }
                 Action::Apply(Command::Transfer(..) | Command::TransferAll(_)) => true,
                 Action::Update(id) => {
                     updates.insert(id)
@@ -934,12 +1044,13 @@ impl Engine {
         Ok(())
     }
 
-    /// À chaque date : fins de cycle, arrivages, rendez-vous, commandes, systèmes, puis départs.
+    /// À chaque date : alertes de chaleur, fins de cycle, arrivages, rendez-vous, commandes, systèmes, puis départs.
     fn advance(&mut self, target: SimTime, mut emit: impl FnMut(SimTime, Event)) {
         self.start_machines(&mut emit);
         while let Some(at) = [
             self.factory.next_finish(),
-            self.factory.next_recharge(),
+            self.factory.next_alert(),
+            self.factory.next_retry(),
             self.sources.next_date(),
             self.agenda.next_date(),
         ]
@@ -949,7 +1060,7 @@ impl Engine {
         .filter(|at| *at <= target)
         {
             self.now = at;
-            self.changed |= self.factory.next_recharge() == Some(at);
+            self.changed |= self.factory.next_retry() == Some(at);
             for change in self.factory.finish_due(at, &mut self.stores) {
                 self.changed = true;
                 emit(at, change.into());
@@ -1057,6 +1168,18 @@ impl Engine {
                 if self.factory.set_recharge(self.now, id, power) == Some(true) {
                     self.changed = true;
                     emit(self.now, Event::RechargeChanged(id, power));
+                }
+            }
+            Command::SetHeatLoad(id, power) => {
+                if self.factory.set_heat_load(self.now, id, power) == Some(true) {
+                    self.changed = true;
+                    emit(self.now, Event::HeatLoadChanged(id, power));
+                }
+            }
+            Command::SetCooling { circuit, cooling } => {
+                if self.factory.set_cooling(self.now, circuit, cooling) == Some(true) {
+                    self.changed = true;
+                    emit(self.now, Event::CoolingChanged(circuit));
                 }
             }
             Command::Transfer(line, to) => self.transfer(&[(line, to)], sequence, emit),

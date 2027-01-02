@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sim_content::Catalog;
 use sim_engine::{AppointmentId, Command, Engine, Error, Event, Sequence, SimTime};
-use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
+use sim_industry::{Battery, BatteryId, Circuit, CircuitId, HeatLink, MachineId, Maintenance, Recipe};
 use sim_persistence::Error as FileError;
 use sim_resources::{InventoryId, Refusal, ResourceId};
 use trace::Trace;
@@ -98,6 +98,15 @@ pub enum Request {
         /// Batterie, ou `None` : l'alimentation commune.
         battery: Option<BatteryId>,
     },
+    /// Voir [`Recorder::add_circuit`].
+    AddCircuit(Circuit),
+    /// Voir [`Recorder::set_circuit`].
+    SetCircuit {
+        /// Machine concernée.
+        machine: MachineId,
+        /// Circuit et limite, ou `None` : aucun circuit.
+        link: Option<HeatLink>,
+    },
     /// Voir [`Recorder::set_maintenance`].
     SetMaintenance {
         /// Machine concernée.
@@ -144,6 +153,8 @@ impl Request {
             | Self::LimitSpace { .. }
             | Self::AddBattery(_)
             | Self::SetBattery { .. }
+            | Self::AddCircuit(_)
+            | Self::SetCircuit { .. }
             | Self::SetCycles { .. }
             | Self::SetPriority(..)
             | Self::SetKeepInputs(..) => {}
@@ -171,6 +182,8 @@ pub enum Answer {
     MachineAdded(MachineId),
     /// Batterie ajoutée.
     BatteryAdded(BatteryId),
+    /// Circuit thermique ajouté.
+    CircuitAdded(CircuitId),
     /// Demande refusée par les stocks. Rien n'a changé.
     StockRefused(Refusal),
 }
@@ -646,6 +659,27 @@ impl Recorder {
         self.change(Request::SetBattery { machine, battery })
     }
 
+    /// Ajoute un circuit thermique. Voir [`Engine::add_circuit`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::add_circuit`]. Le refus est noté aussi.
+    pub fn add_circuit(&mut self, circuit: Circuit) -> Result<CircuitId, Error> {
+        let answer = self.engine.add_circuit(circuit.clone());
+        self.note(
+            Request::AddCircuit(circuit),
+            answer.map_or_else(Answer::Refused, Answer::CircuitAdded),
+        );
+        answer
+    }
+
+    /// Relie une machine à un circuit thermique. Voir [`Engine::set_circuit`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_circuit`]. Le refus est noté aussi.
+    pub fn set_circuit(&mut self, machine: MachineId, link: Option<HeatLink>) -> Result<(), Error> {
+        self.change(Request::SetCircuit { machine, link })
+    }
+
     /// Fixe l'entretien d'une machine. Voir [`Engine::set_maintenance`].
     ///
     /// # Errors
@@ -829,6 +863,10 @@ fn answer(engine: &mut Engine, request: &Request) -> Answer {
         Request::SetBattery { machine, battery } => {
             done(engine.set_battery(*machine, *battery), Answer::Refused)
         }
+        Request::AddCircuit(circuit) => engine
+            .add_circuit(circuit.clone())
+            .map_or_else(Answer::Refused, Answer::CircuitAdded),
+        Request::SetCircuit { machine, link } => done(engine.set_circuit(*machine, *link), Answer::Refused),
         Request::SetMaintenance { machine, maintenance } => done(
             engine.set_maintenance(*machine, maintenance.clone()),
             Answer::Refused,

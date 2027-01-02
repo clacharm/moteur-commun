@@ -192,6 +192,12 @@ impl Texts {
                 [("date", &date), ("machine", &name), ("reason", &detail)];
             self.say(key, &arguments)
         };
+        let circuit = |key, id, power: u64| {
+            let name = name(&names.circuits, id);
+            let arguments: [(&str, &dyn Display); 3] =
+                [("date", &date), ("circuit", &name), ("power", &power)];
+            self.say(key, &arguments)
+        };
         Some(match event {
             Event::Started(id) => machine("cli.event.started", id, ""),
             Event::Finished(id) => machine("cli.event.finished", id, ""),
@@ -237,6 +243,10 @@ impl Texts {
                     [("date", &date), ("battery", &battery), ("power", &watts(power))];
                 self.say("cli.event.recharge", &arguments)
             }
+            Event::Overheated(id) => circuit("cli.event.overheated", id, 0),
+            Event::Cooled(id) => circuit("cli.event.cooled", id, 0),
+            Event::HeatLoadChanged(id, power) => circuit("cli.event.heat_load", id, watts(power)),
+            Event::CoolingChanged(id) => circuit("cli.event.cooling", id, 0),
             Event::Transferred(_) => self.say("cli.event.transferred", &[("date", &date)]),
             Event::Refused(_, refusal) => {
                 let reason = self.say(refusal.key(), &[]);
@@ -302,6 +312,22 @@ impl Texts {
                 ("power", &watts(state.recharge)),
             ];
             println!("  {}", self.say("cli.battery", &arguments));
+        }
+        if !world.names.circuits.is_empty() {
+            println!("\n{}", self.say("cli.circuits", &[]));
+        }
+        for (circuit, id) in &world.names.circuits {
+            let Some(state) = engine.circuit(*id) else {
+                continue;
+            };
+            let input = watts(state.load).saturating_add(watts(state.produced));
+            let arguments: [(&str, &dyn Display); 4] = [
+                ("circuit", circuit),
+                ("heat", &state.heat.joules().0),
+                ("input", &input),
+                ("evacuated", &watts(state.evacuated)),
+            ];
+            println!("  {}", self.say("cli.circuit", &arguments));
         }
         println!("\n{}", self.say("cli.machines", &[]));
         for (machine, id) in &world.names.machines {
