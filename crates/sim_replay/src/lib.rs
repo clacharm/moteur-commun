@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sim_content::Catalog;
-use sim_engine::{AppointmentId, Command, Engine, Error, Event, Sequence, SimTime};
+use sim_engine::{AppointmentId, Command, Engine, Error, Event, Market, MarketId, Sequence, SimTime};
 use sim_industry::{Battery, BatteryId, Circuit, CircuitId, HeatLink, MachineId, Maintenance, Recipe};
 use sim_persistence::Error as FileError;
 use sim_resources::{InventoryId, Refusal, ResourceId};
@@ -105,6 +105,8 @@ pub enum Request {
         /// Rang de la recharge, ou `None` : sa propre source.
         priority: Option<u32>,
     },
+    /// Voir [`Recorder::add_market`].
+    AddMarket(Market),
     /// Voir [`Recorder::add_circuit`].
     AddCircuit(Circuit),
     /// Voir [`Recorder::set_circuit`].
@@ -148,6 +150,10 @@ impl Request {
             Self::Submit { command, .. } => command.visit_resources(visit),
             Self::Open { resource, .. } | Self::SetUnitSpace { resource, .. } => visit(resource),
             Self::AddMachine { recipe, .. } => recipe.visit_resources(visit),
+            Self::AddMarket(market) => {
+                visit(&mut market.resource);
+                visit(&mut market.money);
+            }
             Self::SetMaintenance { maintenance, .. } => {
                 if let Some(maintenance) = maintenance {
                     maintenance.visit_resources(visit);
@@ -192,6 +198,8 @@ pub enum Answer {
     BatteryAdded(BatteryId),
     /// Circuit thermique ajouté.
     CircuitAdded(CircuitId),
+    /// Marché ajouté.
+    MarketAdded(MarketId),
     /// Demande refusée par les stocks. Rien n'a changé.
     StockRefused(Refusal),
 }
@@ -676,6 +684,19 @@ impl Recorder {
         self.change(Request::SetRechargePriority { battery, priority })
     }
 
+    /// Ajoute un marché. Voir [`Engine::add_market`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::add_market`]. Le refus est noté aussi.
+    pub fn add_market(&mut self, market: Market) -> Result<MarketId, Error> {
+        let answer = self.engine.add_market(market.clone());
+        self.note(
+            Request::AddMarket(market),
+            answer.map_or_else(Answer::Refused, Answer::MarketAdded),
+        );
+        answer
+    }
+
     /// Ajoute un circuit thermique. Voir [`Engine::add_circuit`].
     ///
     /// # Errors
@@ -883,6 +904,9 @@ fn answer(engine: &mut Engine, request: &Request) -> Answer {
         Request::SetRechargePriority { battery, priority } => {
             done(engine.set_recharge_priority(*battery, *priority), Answer::Refused)
         }
+        Request::AddMarket(market) => engine
+            .add_market(market.clone())
+            .map_or_else(Answer::Refused, Answer::MarketAdded),
         Request::AddCircuit(circuit) => engine
             .add_circuit(circuit.clone())
             .map_or_else(Answer::Refused, Answer::CircuitAdded),

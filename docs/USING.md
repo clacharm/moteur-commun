@@ -30,6 +30,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Heat machines up and cool them | `industry::Circuit` and `Engine::set_circuit` |
 | Wear machines out and maintain them | `industry::Maintenance` and `Engine::set_maintenance` |
 | Receive goods at random dates | `Engine::add_source` |
+| Sell and buy at a price that depends on the stock | `Engine::add_market`, `Engine::quote` and `Command::Trade` |
 | Draw at random in your own rules | `engine::Random` |
 | Save a game and load it again | `persistence::{save, load, write_file}` |
 | Record a game and replay it | `replay::{Recorder, Journal}` |
@@ -592,6 +593,75 @@ assert_eq!(arrivals[0].0, next);
 
 `Random` is also there for your own rules, such as an accident or a discovery: `between(1, 6)` rolls a dice, and `next_number` gives a whole number on 64 bits. Use one `Random` for each purpose, with `Random::named(seed, "purpose")`: one more draw somewhere then changes nothing elsewhere. It implements the `serde` traits: keep it in your own state and save it with the game. Draw only in reaction to the events and dates of the engine, never for the display. It is not made for secrets.
 
+## Markets
+
+A market exchanges one resource against money. Money is a resource like the others, in an inventory that serves as a till: the engine moves it, saves it and replays it without creating or losing any. A balance is never negative, so debts and due dates stay in your application.
+
+```rust
+use simwright::engine::{
+    Command, Engine, Event, Market, PriceStep, Prices, Shortfall, Side, SimDuration, SimTime, Trade,
+};
+use simwright::resources::ResourceId;
+
+let (iron, credit) = (ResourceId(1), ResourceId(2)); // iron in kilograms
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let stores = engine.stores_mut();
+let dock = stores.add_inventory().unwrap();
+stores.open(dock, iron, 20_000, 5_000).unwrap();
+stores.open(dock, credit, u64::MAX, 50_000).unwrap();
+let ship = stores.add_inventory().unwrap();
+stores.open(ship, iron, 20_000, 18_000).unwrap();
+stores.open(ship, credit, u64::MAX, 0).unwrap();
+
+let market = engine.add_market(Market {
+    place: dock,
+    resource: iron,
+    till: dock,
+    money: credit,
+    lot: 1_000.try_into().unwrap(), // prices are for 1,000 kg
+    prices: Prices {
+        // The fuller the dock, the less it pays.
+        buys: vec![PriceStep { from: 0, price: 120 }, PriceStep { from: 10_000, price: 90 }],
+        sells: vec![PriceStep { from: 0, price: 130 }, PriceStep { from: 10_000, price: 100 }],
+    },
+}).unwrap();
+
+let sale = Trade {
+    market,
+    side: Side::Sell,
+    amount: 18_000,
+    limit: Some(80), // the lowest price you accept
+    goods: ship,
+    purse: ship,
+    whole: false,
+};
+let quote = engine.quote(&sale).unwrap(); // nothing is committed
+// 15 t fit: 5 t at 120, then 10 t at 90.
+assert_eq!((quote.amount, quote.total), (15_000, 1_500));
+assert_eq!(quote.shortfall, Some(Shortfall::Room));
+
+engine.submit(SimTime(1), Command::Trade(sale)).unwrap();
+let mut answer = None;
+engine.run_until(SimTime(1), |_, event| {
+    if let Event::Traded(_, quote) = event {
+        answer = Some(quote);
+    }
+}).unwrap();
+assert_eq!(answer, Some(quote));
+assert_eq!(engine.market(market).unwrap().price(Side::Sell, 20_000), Some(90));
+```
+
+- The goods and the money move together, or nothing moves. `Event::Traded` always answers, even when nothing could be exchanged, with the quantity, the total and the first cause that stopped the trade: `Shortfall::Stock`, `Room`, `Money`, `MoneyRoom` or `Price`.
+- A step applies from a stock of the market, and counts the pieces reserved by machines. A large trade goes through several steps, and each unit has the price of its own step. Below the first step, the market makes no offer. An empty list means that it does not buy, or does not sell.
+- Prices never rise with the stock, and the market never pays more than it asks at the same stock: `add_market` and `set_prices` refuse anything else. `Prices::is_consistent` checks it in advance.
+- The total is rounded once, in favour of the market. Selling then buying back, or splitting a sale, never earns anything. A very small sale may bring nothing: show the quote first.
+- `whole: true` exchanges the full quantity or nothing. `limit: None` accepts any price.
+- A quote is exact for the present state. A dated trade is calculated at its date, so its result can be different: `limit` protects the client.
+- Two trades at the same date are served in the order of `submit`.
+- The client cannot use the place or the till of the market as its own.
+- `Command::SetPrices { market, prices }` changes the prices at a date, with `Event::PricesChanged`. `market` gives the current description, and `price` the price of the next unit at any stock, to draw a curve.
+- To make a station consume its stock, add a machine whose recipe has inputs and no output.
+
 ## Describe the start in a file
 
 A scenario lists the stocks, the machines and the dated commands of a start. It uses the keys of a catalogue. Loading it gives an engine at date 0.
@@ -646,13 +716,14 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `recharge_priority = { battery, value }` (without `value`: its own source), `power_limit = { power_w }` (without `power_w`: no limit), `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `recharge_priority = { battery, value }` (without `value`: its own source), `power_limit = { power_w }` (without `power_w`: no limit), `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`), `sell = { market, quantity, from, purse, limit, whole }`, `buy = { market, quantity, to, purse, limit, whole }` (`limit` and `whole` are optional), `prices = { market, buys, sells }` or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
 - A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). With `recharge_priority`, the recharge is taken from the common power, at this rank. A machine uses it with `battery = "<battery>"`.
 - A heat circuit is a table of `[[circuits]]`, with `id`, `cooling = [{ from_j, power_w }]`, `heat_j` and `load_w` (0 by default) and `alert_j` (no alert by default). `from_j` is 0 by default. A machine uses it with `circuit = "<circuit>"`, and `heat_limit_j` if it must stop when the circuit is too hot.
 - A machine wears out with `maintenance = { limit, wear, recipe, repair, from, to }`. `repair` is optional, `wear` is 0 and `to` is the same inventory as `from` by default.
 - Random deliveries are tables of `[[sources]]`, with `id`, `seed`, `shortest_seconds`, `longest_seconds`, `to` and `lots = [{ resource, least, most, weight }]`. `weight` is 1 by default. The key of a source is part of its seed, so two sources may share the same `seed`.
+- A market is a table of `[[markets]]`, with `id`, `resource`, `inventory`, `money`, `till`, `lot` (1 by default), and `buys` and `sells`, which are lists of `{ from, price }`. `from` is 0 by default.
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.
@@ -779,10 +850,10 @@ let replayed = game.journal().replay(|_, _| {}).unwrap();
 assert!(replayed.same_world(game.engine()));
 ```
 
-- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_recharge_priority`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
+- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_recharge_priority`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Markets: `add_market`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
 - A new machine starts at the next advance, at the current date. Make all its settings before that advance. With `set_cycles(machine, Some(0))`, it waits.
 - To add something at a given date, take an appointment with `schedule`, advance to this date, then add it.
-- `open` may bring an initial stock out of nothing. To pay for a purchase or move goods, use `Command::Transfer`.
+- `open` may bring an initial stock out of nothing. To pay for a purchase, use `Command::Trade`. To move goods, use `Command::Transfer`.
 - A refusal changes nothing and is recorded too, as `Answer::Refused` or `Answer::StockRefused`.
 - An advance that stays at the same date can start a new machine. The journal then has an entry `Request::Advance`, which you did not ask for. `first_difference` ignores it.
 - Periodic systems, random deliveries, and the limits of power and energy are still set before `Recorder::new`.

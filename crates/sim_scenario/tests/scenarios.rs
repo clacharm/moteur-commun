@@ -4,7 +4,7 @@
 use std::fmt::Display;
 
 use sim_content::{Catalog, Diagnostic, Problem};
-use sim_engine::{Engine, Event, SimDuration, SimTime};
+use sim_engine::{Engine, Event, Shortfall, Side, SimDuration, SimTime};
 use sim_industry::{Blocked, Status};
 use sim_localization::Translations;
 use sim_resources::Refusal;
@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -808,4 +808,138 @@ fn a_battery_shares_the_common_power() {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].ends_with(expected), "{found:?}");
     }
+}
+
+/// Le quai paie en produits finis : toute ressource peut servir de monnaie.
+const MARKET: &str = r#"
+[[inventories]]
+id = "workshop:dock"
+stocks = [
+    { resource = "workshop:wood", capacity = 20, quantity = 8 },
+    { resource = "workshop:product", capacity = 5000, quantity = 1000 },
+]
+
+[[inventories]]
+id = "workshop:ship"
+stocks = [
+    { resource = "workshop:wood", capacity = 50, quantity = 30 },
+    { resource = "workshop:product", capacity = 5000 },
+]
+
+[[markets]]
+id = "workshop:exchange"
+resource = "workshop:wood"
+inventory = "workshop:dock"
+money = "workshop:product"
+till = "workshop:dock"
+lot = 2
+buys = [{ price = 20 }, { from = 10, price = 10 }]
+sells = [{ price = 30 }]
+
+[[commands]]
+at_seconds = 1
+sell = { market = "workshop:exchange", quantity = 30, from = "workshop:ship", purse = "workshop:ship" }
+
+[[commands]]
+at_seconds = 2
+buy = { market = "workshop:exchange", quantity = 9, to = "workshop:ship", purse = "workshop:ship", limit = 30, whole = true }
+
+[[commands]]
+at_seconds = 3
+prices = { market = "workshop:exchange", buys = [{ price = 4 }] }
+"#;
+
+#[test]
+fn a_market_is_described_in_a_file() {
+    let text = format!("{REFERENCE}{MARKET}");
+    let mut scenario = load(&text);
+    let market = scenario.names.markets["workshop:exchange"];
+    let log = run(&mut scenario.engine, 4);
+    let trades: Vec<_> = log
+        .iter()
+        .filter_map(|(at, event)| match event {
+            Event::Traded(_, quote) => Some((*at, quote.amount, quote.total, quote.shortfall)),
+            _ => None,
+        })
+        .collect();
+    // 2 unités à 10, puis 10 à 5. Le rachat de 9 unités coûterait 135.
+    assert_eq!(
+        trades,
+        [
+            (1, 12, 70, Some(Shortfall::Room)),
+            (2, 0, 0, Some(Shortfall::Money)),
+        ]
+    );
+    assert!(log.contains(&(3, Event::PricesChanged(market))));
+    let market = scenario.engine.market(market).unwrap();
+    assert_eq!(market.price(Side::Sell, 20), Some(4));
+    assert_eq!(market.price(Side::Buy, 20), None);
+
+    // Sans taille de lot, les prix sont ceux d'une unité.
+    let single = load(&text.replace("lot = 2\n", ""));
+    let market = single.names.markets["workshop:exchange"];
+    assert_eq!(single.engine.market(market).unwrap().lot.get(), 1);
+}
+
+#[test]
+fn mistakes_in_a_market_are_located() {
+    let text = format!("{REFERENCE}{MARKET}");
+    let falling = "expected prices that never rise with the stock, and never pay more than the market asks";
+    for (old, new, expected) in [
+        (
+            "lot = 2",
+            "lot = 0",
+            "markets[0].lot: expected a whole number within limits".to_owned(),
+        ),
+        (
+            "sells = [{ price = 30 }]",
+            "sells = [{ price = 3 }]",
+            format!("markets[0].buys: {falling}"),
+        ),
+        (
+            "buys = [{ price = 4 }]",
+            "sells = [{ price = 4 }, { price = 3 }]",
+            format!("commands[2].prices.sells: {falling}"),
+        ),
+        (
+            "{ from = 10, price = 10 }",
+            "{ from = 10 }",
+            "markets[0].buys[1].price: missing field".to_owned(),
+        ),
+        (
+            "from = 10",
+            "above = 10",
+            "markets[0].buys[1].above: unknown field".to_owned(),
+        ),
+        (
+            "inventory = \"workshop:dock\"",
+            "inventory = \"workshop:shelf\"",
+            "markets[0].inventory: expected an inventory that lists the resource of the market".to_owned(),
+        ),
+        (
+            "till = \"workshop:dock\"",
+            "till = \"workshop:yard\"",
+            "markets[0].till: expected an inventory that lists the money of the market".to_owned(),
+        ),
+        (
+            "money = \"workshop:product\"",
+            "money = \"workshop:wood\"",
+            "markets[0].money: expected another resource than the one on sale".to_owned(),
+        ),
+        (
+            "quantity = 9",
+            "quantity = 0",
+            "commands[1].buy.quantity: expected a whole number within limits".to_owned(),
+        ),
+    ] {
+        assert!(text.contains(old), "{old}");
+        let found = errors(&text.replace(old, new));
+        assert!(
+            found.iter().any(|line| line.ends_with(&expected)),
+            "{expected}\n{found:?}"
+        );
+    }
+    // Un client ne commerce pas avec son propre lieu.
+    let own = text.replace("from = \"workshop:ship\"", "from = \"workshop:dock\"");
+    assert_eq!(errors(&own).len(), 1);
 }

@@ -95,6 +95,11 @@ fn describe(event: Event) -> (u64, u64, u64) {
         Event::PowerLimitChanged(None) => (26, 0, 0),
         Event::RechargePriorityChanged(id, Some(priority)) => (27, id.number(), priority.into()),
         Event::RechargePriorityChanged(id, None) => (28, id.number(), 0),
+        Event::Traded(sequence, quote) => {
+            let reason = quote.shortfall.map_or(0, |shortfall| text(shortfall.key()));
+            (29, sequence.number(), mix(mix(quote.amount, quote.total), reason))
+        }
+        Event::PricesChanged(id) => (30, id.number(), 0),
     }
 }
 

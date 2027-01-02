@@ -44,6 +44,11 @@ pub enum Command {
     },
     Maintain(MachineId),
     SetSource(SourceId, bool),
+    Trade(Trade),
+    SetPrices {
+        market: MarketId,
+        prices: Prices,
+    },
     Transfer(Line, InventoryId),
     TransferAll(Vec<(Line, InventoryId)>),
 }
@@ -80,6 +85,8 @@ pub enum Event {
         lost: u64,
     },
     SourceChanged(SourceId, bool),
+    Traded(Sequence, Quote),
+    PricesChanged(MarketId),
     Transferred(Sequence),
     Refused(Sequence, Refusal),
 }
@@ -99,6 +106,9 @@ pub enum Error {
     MaintenanceRunning,
     UnknownSource,
     InvalidSource,
+    UnknownMarket,
+    InvalidMarket,
+    InvalidTrade,
     UnknownStock,
     TimeOverflow,
     SequenceExhausted,
@@ -128,6 +138,10 @@ pub fn cancel(&mut self, id: AppointmentId) -> bool
 pub fn add_source(&mut self, source: Source) -> Result<SourceId, Error>
 pub fn set_source(&mut self, id: SourceId, enabled: bool) -> Result<(), Error>
 pub fn source(&self, id: SourceId) -> Option<SourceState>
+pub fn add_market(&mut self, market: Market) -> Result<MarketId, Error>
+pub fn market(&self, id: MarketId) -> Option<&Market>
+pub fn quote(&self, trade: &Trade) -> Result<Quote, Error>
+pub fn set_prices(&mut self, id: MarketId, prices: Prices) -> Result<(), Error>
 pub fn stores(&self) -> &Stores
 pub fn stores_mut(&mut self) -> &mut Stores
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
@@ -167,6 +181,68 @@ pub fn drive(
     emit: impl FnMut(SimTime, Event),
 ) -> Result<(), Error>
 pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
+
+pub struct MarketId(/* private */);
+
+// impl MarketId
+pub fn number(self) -> u64
+
+pub struct PriceStep {
+    pub from: u64,
+    pub price: u64,
+}
+
+pub struct Prices {
+    pub buys: Vec<PriceStep>,
+    pub sells: Vec<PriceStep>,
+}
+
+pub struct Market {
+    pub place: InventoryId,
+    pub resource: ResourceId,
+    pub till: InventoryId,
+    pub money: ResourceId,
+    pub lot: NonZeroU64,
+    pub prices: Prices,
+}
+
+pub enum Side {
+    Sell,
+    Buy,
+}
+
+pub struct Trade {
+    pub market: MarketId,
+    pub side: Side,
+    pub amount: u64,
+    pub limit: Option<u64>,
+    pub goods: InventoryId,
+    pub purse: InventoryId,
+    pub whole: bool,
+}
+
+pub enum Shortfall {
+    Stock,
+    Room,
+    Money,
+    MoneyRoom,
+    Price,
+}
+
+// impl Shortfall
+pub fn key(self) -> &'static str
+
+pub struct Quote {
+    pub amount: u64,
+    pub total: u64,
+    pub shortfall: Option<Shortfall>,
+}
+
+// impl Prices
+pub fn is_consistent(&self) -> bool
+
+// impl Market
+pub fn price(&self, side: Side, stock: u64) -> Option<u64>
 
 pub struct SourceId(/* private */);
 
@@ -623,6 +699,7 @@ pub struct Names {
     pub batteries: BTreeMap<String, BatteryId>,
     pub circuits: BTreeMap<String, CircuitId>,
     pub sources: BTreeMap<String, SourceId>,
+    pub markets: BTreeMap<String, MarketId>,
 }
 
 pub struct Scenario {
@@ -711,6 +788,7 @@ pub enum Request {
         battery: BatteryId,
         priority: Option<u32>,
     },
+    AddMarket(Market),
     AddCircuit(Circuit),
     SetCircuit {
         machine: MachineId,
@@ -738,6 +816,7 @@ pub enum Answer {
     MachineAdded(MachineId),
     BatteryAdded(BatteryId),
     CircuitAdded(CircuitId),
+    MarketAdded(MarketId),
     StockRefused(Refusal),
 }
 
@@ -812,6 +891,7 @@ pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, machine: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
 pub fn set_recharge_priority(&mut self, battery: BatteryId, priority: Option<u32>) -> Result<(), Error>
+pub fn add_market(&mut self, market: Market) -> Result<MarketId, Error>
 pub fn add_circuit(&mut self, circuit: Circuit) -> Result<CircuitId, Error>
 pub fn set_circuit(&mut self, machine: MachineId, link: Option<HeatLink>) -> Result<(), Error>
 pub fn set_maintenance(

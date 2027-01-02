@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use sim_content::Catalog;
 use sim_engine::{
-    AppointmentId, Command, Engine, Error, Event, Lot, Random, SimDuration, SimTime, Source, SourceId,
-    SystemId,
+    AppointmentId, Command, Engine, Error, Event, Lot, Market, PriceStep, Prices, Random, Side, SimDuration,
+    SimTime, Source, SourceId, SystemId, Trade,
 };
 use sim_industry::{Battery, BatteryId, Circuit, CoolingStep, HeatLink, MachineId, Maintenance, Recipe};
 use sim_localization::Translations;
@@ -880,6 +880,56 @@ fn a_shared_recharge_is_replayed() {
     recorder.submit(seconds(90), command).unwrap();
     run(recorder, 120, &mut log);
     assert!(recorder.engine().battery(battery).unwrap().charge > Energy::from_joules(1_000));
+    let (engine, events) = replayed(&reload(recorder.journal()));
+    assert_eq!(events, log);
+    assert_eq!(engine, *recorder.engine());
+}
+
+/// Marché ouvert en cours de partie : le rejeu ne paie pas deux fois.
+#[test]
+fn a_market_is_replayed() {
+    let mut world = world();
+    let mut log = Log::new();
+    run(&mut world.recorder, 20, &mut log);
+    let recorder = &mut world.recorder;
+    let [port, ship] = [(100, 94, 720), (100, 30, 0)].map(|(capacity, ore, plates)| {
+        let id = recorder.add_inventory().unwrap();
+        recorder.open(id, world.ore, capacity, ore).unwrap();
+        recorder.open(id, world.plate, 5_000, plates).unwrap();
+        id
+    });
+    let market = Market {
+        place: port,
+        resource: world.ore,
+        till: port,
+        money: world.plate,
+        lot: 1.try_into().unwrap(),
+        prices: Prices {
+            buys: vec![PriceStep { from: 0, price: 120 }],
+            sells: Vec::new(),
+        },
+    };
+    let wrong = Market {
+        money: world.ore,
+        ..market.clone()
+    };
+    assert_eq!(recorder.add_market(wrong), Err(Error::InvalidMarket));
+    let market = recorder.add_market(market).unwrap();
+    for second in [30, 31] {
+        let trade = Trade {
+            market,
+            side: Side::Sell,
+            amount: 15,
+            limit: Some(100),
+            goods: ship,
+            purse: ship,
+            whole: false,
+        };
+        recorder.submit(seconds(second), Command::Trade(trade)).unwrap();
+    }
+    run(recorder, 60, &mut log);
+    let paid = recorder.engine().stores().balance(ship, world.plate).unwrap();
+    assert_eq!(paid.total, 720);
     let (engine, events) = replayed(&reload(recorder.journal()));
     assert_eq!(events, log);
     assert_eq!(engine, *recorder.engine());

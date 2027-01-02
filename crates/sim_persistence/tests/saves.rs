@@ -2,7 +2,10 @@
 #![allow(clippy::unwrap_used)]
 
 use sim_content::Catalog;
-use sim_engine::{Command, Engine, Event, Lot, Random, SimDuration, SimTime, Source, SystemId};
+use sim_engine::{
+    Command, Engine, Event, Lot, Market, PriceStep, Prices, Random, Side, SimDuration, SimTime, Source,
+    SystemId, Trade,
+};
 use sim_industry::{Battery, Circuit, CoolingStep, HeatLink, MachineId, Maintenance, Status};
 use sim_localization::Translations;
 use sim_persistence::{Error, LOCALES, load, save, write_file};
@@ -347,7 +350,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 12] {
+    for version in [0, 13] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -359,14 +362,16 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 11", "schema_version = 1")
+        .replace("schema_version = 12", "schema_version = 1")
         .replace("priority = 0\n", "")
         .replace("keep_inputs = false\n", "")
         .replace("spaces = []\n", "")
         .replace("batteries = []\n", "")
         .replace("circuits = []\n", "")
         .replace("maintenance = false\n", "")
-        .replace("\nsources = []\n", "\n");
+        .replace("\nsources = []\n", "\n")
+        .replace("\nmarkets = []\n", "\n");
+    assert!(!old.contains("markets"), "{old}");
     assert!(!old.contains("\nsources"), "{old}");
     assert!(!old.contains("maintenance"), "{old}");
     assert!(!old.contains("batter") && !old.contains("circuit"), "{old}");
@@ -662,5 +667,84 @@ fn a_shared_recharge_is_saved_at_any_moment() {
             panic!("{old} -> {new} was accepted");
         };
         assert!(detail.contains("common supply"), "{detail}");
+    }
+}
+
+#[test]
+fn a_market_is_saved_with_its_pending_trades() {
+    let mut world = shop();
+    let catalog = base();
+    let [wood, product] = ["shop:wood", "shop:product"].map(|key| catalog.resource_id(key).unwrap());
+    let engine = &mut world.engine;
+    let stores = engine.stores_mut();
+    let [dock, ship] = [(50, 7, 900), (80, 60, 5)].map(|(capacity, goods, money)| {
+        let id = stores.add_inventory().unwrap();
+        stores.open(id, wood, capacity, goods).unwrap();
+        stores.open(id, product, 2_000, money).unwrap();
+        id
+    });
+    let steps = |prices: [(u64, u64); 2]| prices.map(|(from, price)| PriceStep { from, price }).to_vec();
+    let market = engine
+        .add_market(Market {
+            place: dock,
+            resource: wood,
+            till: dock,
+            money: product,
+            lot: 3.try_into().unwrap(),
+            prices: Prices {
+                buys: steps([(0, 77), (20, 41)]),
+                sells: steps([(0, 90), (20, 55)]),
+            },
+        })
+        .unwrap();
+    for (second, side, amount, limit) in [
+        (2, Side::Sell, 25, None),
+        (4, Side::Buy, 9, Some(60)),
+        (6, Side::Sell, 90, Some(1)),
+    ] {
+        let trade = Trade {
+            market,
+            side,
+            amount,
+            limit,
+            goods: ship,
+            purse: ship,
+            whole: false,
+        };
+        engine
+            .submit(SimTime(second * SECOND), Command::Trade(trade))
+            .unwrap();
+    }
+    let prices = Prices {
+        buys: Vec::new(),
+        sells: steps([(0, 8), (5, 2)]),
+    };
+    let command = Command::SetPrices { market, prices };
+    engine.submit(SimTime(5 * SECOND), command).unwrap();
+    let text = save(engine, &base(), "").unwrap();
+    let mut resumed = engine.clone();
+    for second in 1..=8 {
+        let date = SimTime(second * SECOND);
+        let (mut expected, mut found) = (Log::new(), Log::new());
+        engine
+            .run_until(date, |at, event| expected.push((at, event)))
+            .unwrap();
+        resumed
+            .run_until(date, |at, event| found.push((at, event)))
+            .unwrap();
+        assert_eq!(found, expected);
+        resumed = reload(&resumed);
+        assert_eq!(resumed, *engine, "{second}");
+    }
+    for (old, new) in [
+        ("price = 77", "price = 7"),
+        ("price = 55", "price = 95"),
+        ("lot = 3", "lot = 0"),
+    ] {
+        assert!(text.contains(old), "{old}\n{text}");
+        assert!(
+            matches!(load(&text.replace(old, new), &base()), Err(Error::Invalid(_))),
+            "{old} -> {new} was accepted"
+        );
     }
 }

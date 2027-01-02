@@ -9,7 +9,10 @@ use std::num::NonZeroU64;
 use serde::{Deserialize, Serialize};
 use sim_content::reader::{Reader, is_key, join};
 use sim_content::{Catalog, Diagnostic, Problem};
-use sim_engine::{Command, Engine, Error, Lot, Random, SimDuration, SimTime, Source, SourceId};
+use sim_engine::{
+    Command, Engine, Error, Lot, Market, MarketId, PriceStep, Prices, Random, Side, SimDuration, SimTime,
+    Source, SourceId, Trade,
+};
 use sim_industry::{
     Battery, BatteryId, Circuit, CircuitId, CoolingStep, HeatLink, MachineId, Maintenance, Recipe, is_cooling,
 };
@@ -44,6 +47,9 @@ pub struct Names {
     /// Sources d'arrivages. Absentes des noms enregistrés avant leur arrivée.
     #[serde(default)]
     pub sources: BTreeMap<String, SourceId>,
+    /// Marchés. Absents des noms enregistrés avant leur arrivée.
+    #[serde(default)]
+    pub markets: BTreeMap<String, MarketId>,
 }
 
 /// Scénario vérifié. Pour rejouer depuis le début, copier son moteur.
@@ -53,7 +59,7 @@ pub struct Scenario {
     pub key: String,
     /// Simulation à la date 0, prête à avancer.
     pub engine: Engine,
-    /// Noms des lieux, des machines, des batteries, des circuits et des sources.
+    /// Noms des lieux, des machines, des batteries, des circuits, des sources et des marchés.
     pub names: Names,
 }
 
@@ -72,6 +78,7 @@ impl Scenario {
             batteries: BTreeMap::new(),
             circuits: BTreeMap::new(),
             sources: BTreeMap::new(),
+            markets: BTreeMap::new(),
         }
         .scenario();
         match scenario {
@@ -102,6 +109,7 @@ struct Builder<'a> {
     batteries: BTreeMap<String, (usize, Option<BatteryId>)>,
     circuits: BTreeMap<String, (usize, Option<CircuitId>)>,
     sources: BTreeMap<String, (usize, Option<SourceId>)>,
+    markets: BTreeMap<String, (usize, Option<MarketId>)>,
 }
 
 impl Builder<'_> {
@@ -126,6 +134,7 @@ impl Builder<'_> {
                 "circuits",
                 "machines",
                 "sources",
+                "markets",
                 "commands",
             ],
         );
@@ -156,6 +165,10 @@ impl Builder<'_> {
             let path = &path;
             self.source(Item { table, at, path }, &mut engine);
         }
+        for (at, path, table) in self.reader.tables(&root, "", "markets") {
+            let path = &path;
+            self.market(Item { table, at, path }, &mut engine);
+        }
         for (at, path, table) in self.reader.tables(&root, "", "commands") {
             let path = &path;
             self.command(Item { table, at, path }, &mut engine);
@@ -169,6 +182,7 @@ impl Builder<'_> {
                 batteries: known(self.batteries),
                 circuits: known(self.circuits),
                 sources: known(self.sources),
+                markets: known(self.markets),
             },
         })
     }
@@ -371,6 +385,147 @@ impl Builder<'_> {
         }
     }
 
+    /// Sans `lot`, les prix sont ceux d'une unité.
+    fn market(&mut self, item: Item<'_>, engine: &mut Engine) {
+        let Item { table, at, path } = item;
+        self.reader.only(
+            table,
+            path,
+            &[
+                "id",
+                "resource",
+                "inventory",
+                "money",
+                "till",
+                "lot",
+                "buys",
+                "sells",
+            ],
+        );
+        let key = self.key(item, "id");
+        let resource = self.named_resource(item, "resource");
+        let money = self.named_resource(item, "money");
+        let place = self.find(item, "inventory", |builder| &builder.places);
+        let till = self.find(item, "till", |builder| &builder.places);
+        let lot = if table.contains_key("lot") {
+            self.reader.number(table, at, path, "lot", NonZeroU64::new)
+        } else {
+            Some(NonZeroU64::MIN)
+        };
+        let prices = self.prices(item);
+        let mut id = None;
+        if let (Some(resource), Some(money), Some(place), Some(till), Some(lot), Some(prices)) =
+            (resource, money, place, till, lot, prices)
+        {
+            let stored = |place, resource| engine.stores().balance(place, resource).is_some();
+            if !stored(place, resource) {
+                self.expected(
+                    item,
+                    "inventory",
+                    "an inventory that lists the resource of the market",
+                );
+            } else if !stored(till, money) {
+                self.expected(item, "till", "an inventory that lists the money of the market");
+            } else if resource == money {
+                self.expected(item, "money", "another resource than the one on sale");
+            } else {
+                id = engine
+                    .add_market(Market {
+                        place,
+                        resource,
+                        till,
+                        money,
+                        lot,
+                        prices,
+                    })
+                    .ok();
+            }
+        }
+        if let Some(key) = key {
+            self.declare(item, &key, |builder| &mut builder.markets, id);
+        }
+    }
+
+    /// Barèmes `buys` et `sells`, chacun facultatif.
+    fn prices(&mut self, item: Item<'_>) -> Option<Prices> {
+        let (buys, sells) = (self.price_steps(item, "buys"), self.price_steps(item, "sells"));
+        let prices = Prices {
+            buys: buys?,
+            sells: sells?,
+        };
+        if !prices.is_consistent() {
+            let name = if item.table.contains_key("buys") {
+                "buys"
+            } else {
+                "sells"
+            };
+            self.expected(
+                item,
+                name,
+                "prices that never rise with the stock, and never pay more than the market asks",
+            );
+            return None;
+        }
+        Some(prices)
+    }
+
+    /// Sans `from`, un palier s'applique dès le stock vide.
+    fn price_steps(&mut self, item: Item<'_>, name: &str) -> Option<Vec<PriceStep>> {
+        let tables = self.reader.tables(item.table, item.path, name);
+        let steps: Vec<_> = tables
+            .iter()
+            .filter_map(|(at, path, table)| {
+                self.reader.only(table, path, &["from", "price"]);
+                let from = if table.contains_key("from") {
+                    self.reader.number(table, *at, path, "from", Some)
+                } else {
+                    Some(0)
+                };
+                let price = self.reader.number(table, *at, path, "price", Some);
+                Some(PriceStep {
+                    from: from?,
+                    price: price?,
+                })
+            })
+            .collect();
+        (steps.len() == tables.len()).then_some(steps)
+    }
+
+    /// Vente ou achat. Le lieu du client s'appelle `from` pour vendre et `to` pour acheter.
+    fn trade(&mut self, item: Item<'_>, name: &str) -> Option<Command> {
+        let path = &join(item.path, name);
+        let item = self.details(item, name, path)?;
+        let (side, place) = if name == "sell" {
+            (Side::Sell, "from")
+        } else {
+            (Side::Buy, "to")
+        };
+        self.reader.only(
+            item.table,
+            path,
+            &["market", "quantity", place, "purse", "limit", "whole"],
+        );
+        let market = self.find(item, "market", |builder| &builder.markets);
+        let amount = self
+            .reader
+            .number(item.table, item.at, path, "quantity", |value| {
+                (value > 0).then_some(value)
+            });
+        let goods = self.find(item, place, |builder| &builder.places);
+        let purse = self.find(item, "purse", |builder| &builder.places);
+        let limit = self.optional(item, "limit", Some);
+        let whole = item.table.contains_key("whole") && self.flag(item, "whole") == Some(true);
+        Some(Command::Trade(Trade {
+            market: market?,
+            side,
+            amount: amount?,
+            limit,
+            goods: goods?,
+            purse: purse?,
+            whole,
+        }))
+    }
+
     fn lot(&mut self, item: Item<'_>) -> Option<Lot> {
         let Item { table, at, path } = item;
         self.reader
@@ -525,7 +680,7 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 14] = [
+        const ACTIONS: [&str; 17] = [
             "start",
             "stop",
             "maintain",
@@ -539,6 +694,9 @@ impl Builder<'_> {
             "heat_load",
             "cooling",
             "source",
+            "sell",
+            "buy",
+            "prices",
             "transfer",
         ];
         self.reader.only(
@@ -559,6 +717,9 @@ impl Builder<'_> {
                 "heat_load",
                 "cooling",
                 "source",
+                "sell",
+                "buy",
+                "prices",
                 "transfer",
             ],
         );
@@ -627,6 +788,19 @@ impl Builder<'_> {
                     Some(Command::SetSource(source?, enabled?))
                 })
             }
+            [name @ ("sell" | "buy")] => self.trade(item, name),
+            ["prices"] => {
+                let path = &join(item.path, "prices");
+                self.details(item, "prices", path).and_then(|item| {
+                    self.reader.only(item.table, path, &["market", "buys", "sells"]);
+                    let market = self.find(item, "market", |builder| &builder.markets);
+                    let prices = self.prices(item);
+                    Some(Command::SetPrices {
+                        market: market?,
+                        prices: prices?,
+                    })
+                })
+            }
             ["recipe"] => self.change(item, engine),
             [name @ ("priority" | "cycles" | "keep_inputs")] => self.setting(item, name),
             ["maintain"] => {
@@ -645,7 +819,7 @@ impl Builder<'_> {
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source and transfer",
+                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None
@@ -802,10 +976,14 @@ impl Builder<'_> {
     }
 
     fn resource(&mut self, item: Item<'_>) -> Option<ResourceId> {
-        let key = self.key(item, "resource")?;
+        self.named_resource(item, "resource")
+    }
+
+    fn named_resource(&mut self, item: Item<'_>, name: &str) -> Option<ResourceId> {
+        let key = self.key(item, name)?;
         let id = self.catalog.resource_id(&key);
         if id.is_none() {
-            self.report(item, "resource", Problem::UnknownResource(key));
+            self.report(item, name, Problem::UnknownResource(key));
         }
         id
     }

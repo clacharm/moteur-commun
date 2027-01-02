@@ -1,7 +1,7 @@
 //! Chaque erreur du moteur a un texte dans chaque langue.
 #![allow(clippy::unwrap_used)]
 
-use sim_engine::{Error, LOCALES};
+use sim_engine::{Error, LOCALES, Shortfall};
 use sim_localization::Translations;
 
 #[test]
@@ -21,6 +21,9 @@ fn every_error_is_translated() {
         Error::MaintenanceRunning,
         Error::UnknownSource,
         Error::InvalidSource,
+        Error::UnknownMarket,
+        Error::InvalidMarket,
+        Error::InvalidTrade,
         Error::UnknownStock,
         Error::TimeOverflow,
         Error::SequenceExhausted,
@@ -28,6 +31,22 @@ fn every_error_is_translated() {
     ] {
         assert_ne!(texts.text("en", error.key(), &[]), error.key());
         assert_eq!(texts.text("fr", error.key(), &[]), error.to_string());
+    }
+}
+
+#[test]
+fn every_shortfall_is_translated() {
+    let texts = Translations::new("en", LOCALES.iter().copied()).unwrap();
+    for shortfall in [
+        Shortfall::Stock,
+        Shortfall::Room,
+        Shortfall::Money,
+        Shortfall::MoneyRoom,
+        Shortfall::Price,
+    ] {
+        for language in ["en", "fr"] {
+            assert_ne!(texts.text(language, shortfall.key(), &[]), shortfall.key());
+        }
     }
 }
 
