@@ -307,6 +307,13 @@ Le format 5 ajoute la commande de plusieurs transferts. Le format 6 ajoute les b
 Le format 7 ajoute l’usure et l’entretien. Le format 8 ajoute le changement de recette.
 Le format 9 ajoute les arrivages au hasard. Le format 10 ajoute les circuits thermiques et la chaleur des recettes. Le format 11 ajoute les recharges
 prises sur la puissance commune. Le format 12 ajoute les marchés.
+Le format 13 ajoute les observateurs et leurs observations.
+
+**Décision du 2 janvier 2027, informations retardées.** Un observateur reçoit des photographies exactes à leur
+date d’émission, après un délai calculé par l’application. Rumeurs et mensonges restent hors du moteur. Seule la
+dernière observation émise est gardée, par observateur et par sujet : un message plus ancien arrivé après elle
+ne la remplace pas. Observer ne change rien au monde. Le module reste dans sim_engine ; sim_agents attend les
+métiers, les quarts et les règles de décision.
 
 **Décision du 2 janvier 2027, marchés.** L’argent est une ressource, rangée dans un lieu qui sert de caisse :
 il profite des transferts, des sauvegardes et du rejeu existants. Un solde n’est donc jamais négatif ; dettes et

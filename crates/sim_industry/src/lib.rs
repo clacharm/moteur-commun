@@ -83,7 +83,7 @@ impl MachineId {
 }
 
 /// Ce que fait une machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     /// En attente d'un prochain examen.
     Ready,

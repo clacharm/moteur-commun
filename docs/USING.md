@@ -30,6 +30,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Heat machines up and cool them | `industry::Circuit` and `Engine::set_circuit` |
 | Wear machines out and maintain them | `industry::Maintenance` and `Engine::set_maintenance` |
 | Receive goods at random dates | `Engine::add_source` |
+| Let a player or a captain act on late information | `Engine::add_observer`, `Command::Observe` and `Engine::known` |
 | Sell and buy at a price that depends on the stock | `Engine::add_market`, `Engine::quote` and `Command::Trade` |
 | Draw at random in your own rules | `engine::Random` |
 | Save a game and load it again | `persistence::{save, load, write_file}` |
@@ -662,6 +663,53 @@ assert_eq!(engine.market(market).unwrap().price(Side::Sell, 20_000), Some(90));
 - `Command::SetPrices { market, prices }` changes the prices at a date, with `Event::PricesChanged`. `market` gives the current description, and `price` the price of the next unit at any stock, to draw a curve.
 - To make a station consume its stock, add a machine whose recipe has inputs and no output.
 
+## Late information
+
+An observer stands for someone who knows things: the player, a captain, a foreman. An observation is a photo of a market, a stock or a machine. It leaves at one date, arrives later, and shows the world as it was when it left.
+
+```rust
+use simwright::engine::{Command, Engine, Event, Facts, SimDuration, SimTime, Subject};
+use simwright::resources::{Line, ResourceId};
+
+const SECOND: u64 = 1_000_000_000;
+let ice = ResourceId(1);
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let stores = engine.stores_mut();
+let station = stores.add_inventory().unwrap();
+let tanker = stores.add_inventory().unwrap();
+stores.open(station, ice, 100, 10).unwrap();
+stores.open(tanker, ice, 100, 90).unwrap();
+
+let captain = engine.add_observer();
+let subject = Subject::Stock { place: station, resource: ice };
+engine.submit(SimTime(SECOND), Command::Observe {
+    observer: captain,
+    subject,
+    delay: SimDuration::from_secs(600), // you compute it, from the distance for example
+}).unwrap();
+// Meanwhile, a tanker fills the station.
+engine.submit(SimTime(300 * SECOND), Command::Transfer(Line::new(tanker, ice, 90), station)).unwrap();
+
+engine.run_until(SimTime(600 * SECOND), |_, _| {}).unwrap();
+assert!(engine.known(captain, subject).is_none()); // nothing received yet
+
+engine.run_until(SimTime(700 * SECOND), |_, _| {}).unwrap();
+let known = engine.known(captain, subject).unwrap();
+assert_eq!(known.facts, Facts::Stock { total: 10, free: 10, room: 90 }); // out of date
+let age = engine.now().0 - known.sent.0;
+assert_eq!(age, 699 * SECOND);
+```
+
+- The engine only carries facts that were exact when they left. Rumours, lies and secrets belong to your application.
+- `Event::Observed { observation, latest }` signals each reception, before the commands of the same date. An observer keeps one observation for each subject, the last one sent. If an older message arrives after a newer one, `latest` is false and nothing is replaced. To draw a curve, keep the events yourself.
+- `known` reads what an observer knows about one subject, and `observations` all that it knows. Show the age with `sent`.
+- For a market, `Facts::Market` gives its stock, its money and its prices for the next unit. `estimate(observer, &trade)` calculates a trade from the last state received, with the prices of that time, and answers `None` if nothing was received. Compare it with `Event::Traded` to explain a bad surprise.
+- `Command::Observe` takes the photo among the commands of its date, in the order of `submit`. Without a delay, the observation is received at once.
+- To react to an event, call `observe` after the advance: the photo is taken at the current date. To signal a failure, use it after `Event::Blocked`.
+- For a broadcast, observe once for each observer, each with its own delay. For a regular one, use a periodic system.
+- An order sent from far away needs nothing special: submit the command at the date when it is received.
+- Your interface can read the whole engine. Show only what the observer knows.
+
 ## Describe the start in a file
 
 A scenario lists the stocks, the machines and the dated commands of a start. It uses the keys of a catalogue. Loading it gives an engine at date 0.
@@ -716,7 +764,7 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `recharge_priority = { battery, value }` (without `value`: its own source), `power_limit = { power_w }` (without `power_w`: no limit), `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`), `sell = { market, quantity, from, purse, limit, whole }`, `buy = { market, quantity, to, purse, limit, whole }` (`limit` and `whole` are optional), `prices = { market, buys, sells }` or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `recharge_priority = { battery, value }` (without `value`: its own source), `power_limit = { power_w }` (without `power_w`: no limit), `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`), `sell = { market, quantity, from, purse, limit, whole }`, `buy = { market, quantity, to, purse, limit, whole }` (`limit` and `whole` are optional), `prices = { market, buys, sells }`, `observe = { observer, delay_seconds }` with `market`, `machine`, or `inventory` and `resource` (without `delay_seconds`: received at once), or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
 - A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). With `recharge_priority`, the recharge is taken from the common power, at this rank. A machine uses it with `battery = "<battery>"`.
@@ -724,6 +772,7 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 - A machine wears out with `maintenance = { limit, wear, recipe, repair, from, to }`. `repair` is optional, `wear` is 0 and `to` is the same inventory as `from` by default.
 - Random deliveries are tables of `[[sources]]`, with `id`, `seed`, `shortest_seconds`, `longest_seconds`, `to` and `lots = [{ resource, least, most, weight }]`. `weight` is 1 by default. The key of a source is part of its seed, so two sources may share the same `seed`.
 - A market is a table of `[[markets]]`, with `id`, `resource`, `inventory`, `money`, `till`, `lot` (1 by default), and `buys` and `sells`, which are lists of `{ from, price }`. `from` is 0 by default.
+- An observer is a table of `[[observers]]`, with only an `id`.
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.
@@ -850,7 +899,7 @@ let replayed = game.journal().replay(|_, _| {}).unwrap();
 assert!(replayed.same_world(game.engine()));
 ```
 
-- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_recharge_priority`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Markets: `add_market`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
+- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_recharge_priority`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Markets: `add_market`. Observers: `add_observer`, `observe`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
 - A new machine starts at the next advance, at the current date. Make all its settings before that advance. With `set_cycles(machine, Some(0))`, it waits.
 - To add something at a given date, take an appointment with `schedule`, advance to this date, then add it.
 - `open` may bring an initial stock out of nothing. To pay for a purchase, use `Command::Trade`. To move goods, use `Command::Transfer`.

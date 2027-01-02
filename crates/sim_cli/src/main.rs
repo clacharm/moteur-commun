@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use clap::{Arg, ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use simwright::content::{self, Catalog, Diagnostic};
-use simwright::engine::{self, Engine, Event, Side, SimTime};
+use simwright::engine::{self, Engine, Event, Facts, Observation, Side, SimTime, Subject};
 use simwright::industry::{self, Status};
 use simwright::localization::{Translations, requested_language};
 use simwright::persistence::{self, load, save, write_file};
@@ -276,6 +276,15 @@ impl Texts {
                 let market = name(&names.markets, id);
                 self.say("cli.event.prices", &[("date", &date), ("market", &market)])
             }
+            Event::Observed { observation, .. } => {
+                let arguments: [(&str, &dyn Display); 4] = [
+                    ("date", &date),
+                    ("observer", &name(&names.observers, observation.observer)),
+                    ("sent", &seconds(observation.sent)),
+                    ("facts", &self.facts(names, catalog, &observation)),
+                ];
+                self.say("cli.event.observed", &arguments)
+            }
             Event::Transferred(_) => self.say("cli.event.transferred", &[("date", &date)]),
             Event::Refused(_, refusal) => {
                 let reason = self.say(refusal.key(), &[]);
@@ -285,6 +294,60 @@ impl Texts {
                 return None;
             }
         })
+    }
+
+    fn status(&self, machine: &str, status: Status) -> String {
+        let (mut date, mut reason) = (String::new(), String::new());
+        let key = match status {
+            Status::Ready => "cli.ready",
+            Status::Done => "cli.done",
+            Status::Stopped => "cli.stopped",
+            Status::Running { until, .. } => {
+                date = seconds(until);
+                "cli.running"
+            }
+            Status::Maintenance { until, .. } => {
+                date = seconds(until);
+                "cli.maintenance"
+            }
+            Status::Blocked(cause) => {
+                reason = self.say(cause.key(), &[]);
+                "cli.blocked"
+            }
+        };
+        let arguments: [(&str, &dyn Display); 3] =
+            [("machine", &machine), ("date", &date), ("reason", &reason)];
+        self.say(key, &arguments)
+    }
+
+    /// Ce que dit une observation, sans ses dates.
+    fn facts(&self, names: &Names, catalog: &Catalog, observation: &Observation) -> String {
+        match (observation.subject, observation.facts) {
+            (Subject::Machine(id), Facts::Machine(status)) => self.status(name(&names.machines, id), status),
+            (Subject::Market(id), Facts::Market(view)) => {
+                let price = |price: Option<u64>| {
+                    price.map_or_else(|| self.say("cli.no_price", &[]), |price| price.to_string())
+                };
+                let arguments: [(&str, &dyn Display); 4] = [
+                    ("market", &name(&names.markets, id)),
+                    ("stock", &view.stock),
+                    ("buys", &price(view.buys)),
+                    ("sells", &price(view.sells)),
+                ];
+                self.say("cli.seen_market", &arguments)
+            }
+            (Subject::Stock { place, resource }, Facts::Stock { total, .. }) => {
+                let resource = catalog.resource(resource).map_or("?", |found| &found.key);
+                let arguments: [(&str, &dyn Display); 3] = [
+                    ("place", &name(&names.inventories, place)),
+                    ("resource", &resource),
+                    ("total", &total),
+                ];
+                self.say("cli.seen_stock", &arguments)
+            }
+            // Le moteur associe toujours un sujet et ses faits.
+            _ => String::new(),
+        }
     }
 
     fn show(&self, world: &World) {
@@ -388,30 +451,25 @@ impl Texts {
             ];
             println!("  {}", self.say("cli.market", &arguments));
         }
+        if !world.names.observers.is_empty() {
+            println!("\n{}", self.say("cli.observers", &[]));
+        }
+        for (observer, id) in &world.names.observers {
+            for observation in engine.observations(*id) {
+                let arguments: [(&str, &dyn Display); 3] = [
+                    ("observer", observer),
+                    ("sent", &seconds(observation.sent)),
+                    ("facts", &self.facts(&world.names, &world.catalog, observation)),
+                ];
+                println!("  {}", self.say("cli.known", &arguments));
+            }
+        }
         println!("\n{}", self.say("cli.machines", &[]));
         for (machine, id) in &world.names.machines {
-            let (mut date, mut reason) = (String::new(), String::new());
-            let key = match engine.machine(*id) {
-                None => continue,
-                Some(Status::Ready) => "cli.ready",
-                Some(Status::Done) => "cli.done",
-                Some(Status::Stopped) => "cli.stopped",
-                Some(Status::Running { until, .. }) => {
-                    date = seconds(until);
-                    "cli.running"
-                }
-                Some(Status::Maintenance { until, .. }) => {
-                    date = seconds(until);
-                    "cli.maintenance"
-                }
-                Some(Status::Blocked(cause)) => {
-                    reason = self.say(cause.key(), &[]);
-                    "cli.blocked"
-                }
+            let Some(status) = engine.machine(*id) else {
+                continue;
             };
-            let arguments: [(&str, &dyn Display); 3] =
-                [("machine", machine), ("date", &date), ("reason", &reason)];
-            println!("  {}", self.say(key, &arguments));
+            println!("  {}", self.status(machine, status));
             if let Some(wear) = engine.wear(*id) {
                 let arguments: [(&str, &dyn Display); 3] = [
                     ("machine", machine),

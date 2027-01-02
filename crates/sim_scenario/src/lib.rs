@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use sim_content::reader::{Reader, is_key, join};
 use sim_content::{Catalog, Diagnostic, Problem};
 use sim_engine::{
-    Command, Engine, Error, Lot, Market, MarketId, PriceStep, Prices, Random, Side, SimDuration, SimTime,
-    Source, SourceId, Trade,
+    Command, Engine, Error, Lot, Market, MarketId, ObserverId, PriceStep, Prices, Random, Side, SimDuration,
+    SimTime, Source, SourceId, Subject, Trade,
 };
 use sim_industry::{
     Battery, BatteryId, Circuit, CircuitId, CoolingStep, HeatLink, MachineId, Maintenance, Recipe, is_cooling,
@@ -50,6 +50,9 @@ pub struct Names {
     /// Marchés. Absents des noms enregistrés avant leur arrivée.
     #[serde(default)]
     pub markets: BTreeMap<String, MarketId>,
+    /// Observateurs. Absents des noms enregistrés avant leur arrivée.
+    #[serde(default)]
+    pub observers: BTreeMap<String, ObserverId>,
 }
 
 /// Scénario vérifié. Pour rejouer depuis le début, copier son moteur.
@@ -59,7 +62,7 @@ pub struct Scenario {
     pub key: String,
     /// Simulation à la date 0, prête à avancer.
     pub engine: Engine,
-    /// Noms des lieux, des machines, des batteries, des circuits, des sources et des marchés.
+    /// Noms des lieux, des machines, des batteries, des circuits, des sources, des marchés et des observateurs.
     pub names: Names,
 }
 
@@ -79,6 +82,7 @@ impl Scenario {
             circuits: BTreeMap::new(),
             sources: BTreeMap::new(),
             markets: BTreeMap::new(),
+            observers: BTreeMap::new(),
         }
         .scenario();
         match scenario {
@@ -110,6 +114,7 @@ struct Builder<'a> {
     circuits: BTreeMap<String, (usize, Option<CircuitId>)>,
     sources: BTreeMap<String, (usize, Option<SourceId>)>,
     markets: BTreeMap<String, (usize, Option<MarketId>)>,
+    observers: BTreeMap<String, (usize, Option<ObserverId>)>,
 }
 
 impl Builder<'_> {
@@ -135,6 +140,7 @@ impl Builder<'_> {
                 "machines",
                 "sources",
                 "markets",
+                "observers",
                 "commands",
             ],
         );
@@ -169,6 +175,18 @@ impl Builder<'_> {
             let path = &path;
             self.market(Item { table, at, path }, &mut engine);
         }
+        for (at, path, table) in self.reader.tables(&root, "", "observers") {
+            let item = Item {
+                table,
+                at,
+                path: &path,
+            };
+            self.reader.only(table, &path, &["id"]);
+            if let Some(key) = self.key(item, "id") {
+                let id = Some(engine.add_observer());
+                self.declare(item, &key, |builder| &mut builder.observers, id);
+            }
+        }
         for (at, path, table) in self.reader.tables(&root, "", "commands") {
             let path = &path;
             self.command(Item { table, at, path }, &mut engine);
@@ -183,6 +201,7 @@ impl Builder<'_> {
                 circuits: known(self.circuits),
                 sources: known(self.sources),
                 markets: known(self.markets),
+                observers: known(self.observers),
             },
         })
     }
@@ -491,6 +510,62 @@ impl Builder<'_> {
         (steps.len() == tables.len()).then_some(steps)
     }
 
+    /// Le sujet est un marché, une machine, ou une ressource dans un lieu. Sans
+    /// `delay_seconds`, l'observation est reçue aussitôt.
+    fn observe(&mut self, item: Item<'_>) -> Option<Command> {
+        let path = &join(item.path, "observe");
+        let item = self.details(item, "observe", path)?;
+        self.reader.only(
+            item.table,
+            path,
+            &[
+                "observer",
+                "market",
+                "machine",
+                "inventory",
+                "resource",
+                "delay_seconds",
+            ],
+        );
+        let observer = self.find(item, "observer", |builder| &builder.observers);
+        let has = |name| item.table.contains_key(name);
+        let subject = match (has("market"), has("machine"), has("inventory") || has("resource")) {
+            (true, false, false) => self
+                .find(item, "market", |builder| &builder.markets)
+                .map(Subject::Market),
+            (false, true, false) => self
+                .find(item, "machine", |builder| &builder.machines)
+                .map(Subject::Machine),
+            (false, false, true) => {
+                let place = self.find(item, "inventory", |builder| &builder.places);
+                let resource = self.resource(item);
+                place
+                    .zip(resource)
+                    .map(|(place, resource)| Subject::Stock { place, resource })
+            }
+            _ => {
+                self.reader.report(
+                    item.at,
+                    path,
+                    Problem::Expected("one market, one machine, or one resource in one inventory"),
+                );
+                None
+            }
+        };
+        let delay = self.optional(item, "delay_seconds", |seconds| {
+            if seconds == 0 {
+                Some(None)
+            } else {
+                SimDuration::from_secs(seconds).map(Some)
+            }
+        });
+        Some(Command::Observe {
+            observer: observer?,
+            subject: subject?,
+            delay: delay.flatten(),
+        })
+    }
+
     /// Vente ou achat. Le lieu du client s'appelle `from` pour vendre et `to` pour acheter.
     fn trade(&mut self, item: Item<'_>, name: &str) -> Option<Command> {
         let path = &join(item.path, name);
@@ -680,7 +755,7 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 17] = [
+        const ACTIONS: [&str; 18] = [
             "start",
             "stop",
             "maintain",
@@ -697,6 +772,7 @@ impl Builder<'_> {
             "sell",
             "buy",
             "prices",
+            "observe",
             "transfer",
         ];
         self.reader.only(
@@ -720,6 +796,7 @@ impl Builder<'_> {
                 "sell",
                 "buy",
                 "prices",
+                "observe",
                 "transfer",
             ],
         );
@@ -789,6 +866,7 @@ impl Builder<'_> {
                 })
             }
             [name @ ("sell" | "buy")] => self.trade(item, name),
+            ["observe"] => self.observe(item),
             ["prices"] => {
                 let path = &join(item.path, "prices");
                 self.details(item, "prices", path).and_then(|item| {
@@ -819,7 +897,7 @@ impl Builder<'_> {
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices and transfer",
+                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source, sell, buy, prices, observe and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None

@@ -9,11 +9,14 @@
 //! assert_eq!(count, 30);
 //! ```
 
+mod knowledge;
 mod market;
 mod source;
 
+use knowledge::Knowledge;
+pub use knowledge::{Facts, Observation, ObserverId, Subject};
 use market::Markets;
-pub use market::{Market, MarketId, PriceStep, Prices, Quote, Shortfall, Side, Trade};
+pub use market::{Market, MarketId, MarketView, PriceStep, Prices, Quote, Shortfall, Side, Trade};
 use serde::{Deserialize, Serialize};
 use sim_core::{Key, Phase, Scheduler};
 pub use sim_core::{Random, Sequence, SimDuration, SimTime};
@@ -114,6 +117,16 @@ pub enum Command {
         /// Nouveaux barèmes.
         prices: Prices,
     },
+    /// Photographie un sujet et envoie le résultat à un observateur.
+    Observe {
+        /// Destinataire.
+        observer: ObserverId,
+        /// Sujet observé.
+        subject: Subject,
+        /// Durée du voyage. `None` : reçue aussitôt. Un message qui arriverait après la
+        /// dernière date représentable est perdu.
+        delay: Option<SimDuration>,
+    },
     /// Déplace une quantité libre vers un autre lieu.
     Transfer(Line, InventoryId),
     /// Fait plusieurs transferts dans l'ordre donné, tous ou aucun. Voir
@@ -127,6 +140,7 @@ impl Command {
         match self {
             Self::Transfer(line, _) => visit(&mut line.resource),
             Self::SetRecipe { recipe, .. } => recipe.visit_resources(visit),
+            Self::Observe { subject, .. } => subject.visit_resources(visit),
             Self::TransferAll(moves) => {
                 for (line, _) in moves {
                     visit(&mut line.resource);
@@ -212,6 +226,13 @@ pub enum Event {
     Traded(Sequence, Quote),
     /// Les barèmes d'un marché ont changé.
     PricesChanged(MarketId),
+    /// Un observateur a reçu une observation.
+    Observed {
+        /// Contenu, avec ses dates d'émission et de réception.
+        observation: Observation,
+        /// `false` si une observation plus récente du même sujet était déjà reçue.
+        latest: bool,
+    },
     /// Un transfert demandé a été fait.
     Transferred(Sequence),
     /// Un transfert demandé était impossible à sa date. Rien n'a changé.
@@ -271,6 +292,8 @@ pub enum Error {
     /// Les barèmes ne sont pas dans l'ordre, permettent un gain sans risque, ou la
     /// marchandise est aussi la monnaie.
     InvalidMarket,
+    /// L'observateur demandé est absent.
+    UnknownObserver,
     /// Le client et le marché ont un lieu en commun.
     InvalidTrade,
     /// Le lieu n'existe pas ou n'accepte pas une des ressources.
@@ -302,6 +325,7 @@ impl Error {
             Self::UnknownMarket => "engine.error.unknown_market",
             Self::InvalidMarket => "engine.error.invalid_market",
             Self::InvalidTrade => "engine.error.invalid_trade",
+            Self::UnknownObserver => "engine.error.unknown_observer",
             Self::UnknownStock => "engine.error.unknown_stock",
             Self::TimeOverflow => "engine.error.time_overflow",
             Self::SequenceExhausted => "engine.error.sequence_exhausted",
@@ -327,6 +351,7 @@ impl std::fmt::Display for Error {
             Self::InvalidSource => "source d’arrivages mal décrite",
             Self::UnknownMarket => "marché inconnu",
             Self::InvalidMarket => "marché mal décrit",
+            Self::UnknownObserver => "observateur inconnu",
             Self::InvalidTrade => "le client et le marché ont un lieu en commun",
             Self::UnknownStock => "ce lieu n’accepte pas cette ressource",
             Self::TimeOverflow => "horizon temporel dépassé",
@@ -383,6 +408,9 @@ struct EngineImage {
     // Absents des sauvegardes de version 1 à 11.
     #[serde(default)]
     markets: Markets,
+    // Absentes des sauvegardes de version 1 à 12.
+    #[serde(default, skip_serializing_if = "Knowledge::is_empty")]
+    knowledge: Knowledge,
     stores: Stores,
     factory: Factory,
 }
@@ -432,6 +460,7 @@ impl From<Engine> for EngineImage {
                 .collect(),
             sources: engine.sources,
             markets: engine.markets,
+            knowledge: engine.knowledge,
             stores: engine.stores,
             factory: engine.factory,
         }
@@ -476,6 +505,7 @@ impl TryFrom<EngineImage> for Engine {
             next_appointment: image.next_appointment,
             sources: image.sources,
             markets: image.markets,
+            knowledge: image.knowledge,
             stores: image.stores,
             factory: image.factory,
             changed: image.changed,
@@ -505,6 +535,7 @@ pub struct Engine {
     next_appointment: u64,
     sources: Sources,
     markets: Markets,
+    knowledge: Knowledge,
     stores: Stores,
     factory: Factory,
     /// Un changement peut permettre à une machine de démarrer.
@@ -527,6 +558,7 @@ impl Engine {
             next_appointment: 0,
             sources: Sources::default(),
             markets: Markets::default(),
+            knowledge: Knowledge::default(),
             stores: Stores::default(),
             factory: Factory::default(),
             changed: false,
@@ -555,6 +587,7 @@ impl Engine {
             next_appointment,
             sources,
             markets,
+            knowledge,
             stores,
             factory,
             changed,
@@ -566,6 +599,7 @@ impl Engine {
             && *next_appointment == other.next_appointment
             && *sources == other.sources
             && *markets == other.markets
+            && *knowledge == other.knowledge
             && *stores == other.stores
             && *factory == other.factory
             && *changed == other.changed
@@ -646,6 +680,9 @@ impl Engine {
                 self.markets.check(trade)?;
             }
             Command::SetPrices { market, ref prices } => self.check_prices(market, prices)?,
+            Command::Observe {
+                observer, subject, ..
+            } => self.check_observer(observer, subject)?,
             Command::SetSource(id, _) if self.source(id).is_none() => {
                 return Err(Error::UnknownSource);
             }
@@ -755,6 +792,111 @@ impl Engine {
         self.check_prices(id, &prices)?;
         self.markets.set_prices(id, prices);
         Ok(())
+    }
+
+    /// Ajoute un observateur, qui ne sait rien encore.
+    pub fn add_observer(&mut self) -> ObserverId {
+        self.knowledge.add()
+    }
+
+    /// Photographie un sujet à la date courante et envoie le résultat à un observateur,
+    /// pour réagir à un événement déjà reçu. Sans délai, l'observation est connue au
+    /// retour, sans événement. À une date choisie, préférer [`Command::Observe`].
+    ///
+    /// # Errors
+    /// Refuse un observateur ou un sujet inconnu.
+    pub fn observe(
+        &mut self,
+        observer: ObserverId,
+        subject: Subject,
+        delay: Option<SimDuration>,
+    ) -> Result<(), Error> {
+        self.check_observer(observer, subject)?;
+        self.send(observer, subject, delay);
+        Ok(())
+    }
+
+    /// Dernière observation reçue sur un sujet. `None` : rien n'a été reçu.
+    pub fn known(&self, observer: ObserverId, subject: Subject) -> Option<&Observation> {
+        let message = self.knowledge.known(observer, subject)?;
+        Some(&message.observation)
+    }
+
+    /// Tout ce que sait un observateur : une observation par sujet.
+    pub fn observations(&self, observer: ObserverId) -> impl Iterator<Item = &Observation> {
+        self.knowledge.of(observer)
+    }
+
+    /// Calcule un échange d'après le dernier état reçu du marché. Le client est pris dans
+    /// son état présent. `None` : l'observateur n'a rien reçu sur ce marché.
+    ///
+    /// # Errors
+    /// Refuse un observateur inconnu, et les mêmes demandes que [`Engine::quote`].
+    pub fn estimate(&self, observer: ObserverId, trade: &Trade) -> Result<Option<Quote>, Error> {
+        self.check_observer(observer, Subject::Market(trade.market))?;
+        self.markets.check(trade)?;
+        let Some(message) = self.knowledge.known(observer, Subject::Market(trade.market)) else {
+            return Ok(None);
+        };
+        let (Facts::Market(view), Some(prices)) = (&message.observation.facts, &message.prices) else {
+            return Ok(None);
+        };
+        self.markets.estimate(trade, view, prices, &self.stores).map(Some)
+    }
+
+    fn check_observer(&self, observer: ObserverId, subject: Subject) -> Result<(), Error> {
+        if !self.knowledge.contains(observer) {
+            return Err(Error::UnknownObserver);
+        }
+        self.check_subject(subject)
+    }
+
+    fn check_subject(&self, subject: Subject) -> Result<(), Error> {
+        match subject {
+            Subject::Market(id) if self.market(id).is_none() => Err(Error::UnknownMarket),
+            Subject::Machine(id) if self.machine(id).is_none() => Err(Error::UnknownMachine),
+            Subject::Stock { place, resource } if self.stores.balance(place, resource).is_none() => {
+                Err(Error::UnknownStock)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Envoie l'état présent d'un sujet. Rend l'observation si elle est reçue aussitôt.
+    fn send(
+        &mut self,
+        observer: ObserverId,
+        subject: Subject,
+        delay: Option<SimDuration>,
+    ) -> Option<(Observation, bool)> {
+        let received = delay.map_or(Some(self.now), |delay| self.now.checked_add(delay))?;
+        let (facts, prices) = match subject {
+            Subject::Market(id) => {
+                let market = self.market(id)?;
+                (
+                    Facts::Market(market.view(&self.stores)),
+                    Some(market.prices.clone()),
+                )
+            }
+            Subject::Stock { place, resource } => {
+                let balance = self.stores.balance(place, resource)?;
+                let facts = Facts::Stock {
+                    total: balance.total,
+                    free: balance.free(),
+                    room: self.stores.room_for(place, resource)?,
+                };
+                (facts, None)
+            }
+            Subject::Machine(id) => (Facts::Machine(self.machine(id)?), None),
+        };
+        let observation = Observation {
+            observer,
+            subject,
+            sent: self.now,
+            received,
+            facts,
+        };
+        self.knowledge.send(observation, prices)
     }
 
     fn check_prices(&self, id: MarketId, prices: &Prices) -> Result<(), Error> {
@@ -1063,6 +1205,7 @@ impl Engine {
         self.stores.visit_resources(visit);
         self.sources.visit_resources(visit);
         self.markets.visit_resources(visit);
+        self.knowledge.visit_resources(visit);
         self.factory.visit_resources(visit);
         for action in self.agenda.actions_mut() {
             if let Action::Apply(command) = action {
@@ -1087,6 +1230,12 @@ impl Engine {
         if !self.markets.are_consistent(&self.stores) {
             return Err("the description of a market is not consistent");
         }
+        if !self
+            .knowledge
+            .fits(self.now, |subject| self.check_subject(subject).is_ok())
+        {
+            return Err("an observation is not consistent");
+        }
         let (mut updates, mut meetings) = (BTreeSet::new(), BTreeSet::new());
         for (key, action) in self.agenda.entries() {
             if key.at <= self.now {
@@ -1103,6 +1252,9 @@ impl Engine {
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
                 Action::Apply(Command::Trade(ref trade)) => self.markets.check(trade).is_ok(),
+                Action::Apply(Command::Observe {
+                    observer, subject, ..
+                }) => self.check_observer(observer, subject).is_ok(),
                 Action::Apply(Command::SetPrices { market, ref prices }) => {
                     self.check_prices(market, prices).is_ok()
                 }
@@ -1185,7 +1337,8 @@ impl Engine {
         Ok(())
     }
 
-    /// À chaque date : alertes de chaleur, fins de cycle, arrivages, rendez-vous, commandes, systèmes, puis départs.
+    /// À chaque date : alertes de chaleur, fins de cycle, arrivages, observations
+    /// reçues, rendez-vous, commandes, systèmes, puis départs.
     fn advance(&mut self, target: SimTime, mut emit: impl FnMut(SimTime, Event)) {
         self.start_machines(&mut emit);
         while let Some(at) = [
@@ -1193,6 +1346,7 @@ impl Engine {
             self.factory.next_alert(),
             self.factory.next_retry(),
             self.sources.next_date(),
+            self.knowledge.next_date(),
             self.agenda.next_date(),
         ]
         .into_iter()
@@ -1211,6 +1365,9 @@ impl Engine {
                     self.changed = true;
                     emit(at, event);
                 }
+            }
+            while let Some((observation, latest)) = self.knowledge.receive(at) {
+                emit(at, Event::Observed { observation, latest });
             }
             while let Some((_, sequence, action)) = self.agenda.pop_due(at) {
                 match action {
@@ -1344,6 +1501,15 @@ impl Engine {
             Command::SetPrices { market, prices } => {
                 if self.markets.set_prices(market, prices) {
                     emit(self.now, Event::PricesChanged(market));
+                }
+            }
+            Command::Observe {
+                observer,
+                subject,
+                delay,
+            } => {
+                if let Some((observation, latest)) = self.send(observer, subject, delay) {
+                    emit(self.now, Event::Observed { observation, latest });
                 }
             }
             Command::Transfer(line, to) => self.transfer(&[(line, to)], sequence, emit),

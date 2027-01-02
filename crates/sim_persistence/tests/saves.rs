@@ -4,7 +4,7 @@
 use sim_content::Catalog;
 use sim_engine::{
     Command, Engine, Event, Lot, Market, PriceStep, Prices, Random, Side, SimDuration, SimTime, Source,
-    SystemId, Trade,
+    Subject, SystemId, Trade,
 };
 use sim_industry::{Battery, Circuit, CoolingStep, HeatLink, MachineId, Maintenance, Status};
 use sim_localization::Translations;
@@ -350,7 +350,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 13] {
+    for version in [0, 14] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -362,7 +362,7 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 12", "schema_version = 1")
+        .replace("schema_version = 13", "schema_version = 1")
         .replace("priority = 0\n", "")
         .replace("keep_inputs = false\n", "")
         .replace("spaces = []\n", "")
@@ -747,4 +747,88 @@ fn a_market_is_saved_with_its_pending_trades() {
             "{old} -> {new} was accepted"
         );
     }
+}
+
+#[test]
+fn messages_on_their_way_are_saved() {
+    let mut world = shop();
+    let wood = base().resource_id("shop:wood").unwrap();
+    let product = base().resource_id("shop:product").unwrap();
+    let engine = &mut world.engine;
+    let step = |price| vec![PriceStep { from: 0, price }];
+    let market = engine
+        .add_market(Market {
+            place: world.yard,
+            resource: wood,
+            till: world.shelf,
+            money: product,
+            lot: 1.try_into().unwrap(),
+            prices: Prices {
+                buys: step(3),
+                sells: step(4),
+            },
+        })
+        .unwrap();
+    let (player, rival) = (engine.add_observer(), engine.add_observer());
+    let stock = Subject::Stock {
+        place: world.yard,
+        resource: wood,
+    };
+    for (second, observer, subject, travel) in [
+        (1, player, Subject::Market(market), 40),
+        (2, rival, stock, 3),
+        (11, player, Subject::Market(market), 5),
+        (25, rival, Subject::Machine(world.machine), 0),
+        (30, rival, stock, 30),
+    ] {
+        let command = Command::Observe {
+            observer,
+            subject,
+            delay: SimDuration::from_secs(travel),
+        };
+        engine.submit(SimTime(second * SECOND), command).unwrap();
+    }
+    let mut resumed = engine.clone();
+    let mut middle = None;
+    for second in 1..=70 {
+        let date = SimTime(second * SECOND);
+        let (mut expected, mut found) = (Log::new(), Log::new());
+        engine
+            .run_until(date, |at, event| expected.push((at, event)))
+            .unwrap();
+        resumed
+            .run_until(date, |at, event| found.push((at, event)))
+            .unwrap();
+        assert_eq!(found, expected);
+        resumed = reload(&resumed);
+        assert_eq!(resumed, *engine, "{second}");
+        if second == 20 {
+            middle = Some((save(engine, &base(), "").unwrap(), engine.clone()));
+        }
+    }
+    let (text, engine) = middle.unwrap();
+    for (old, new) in [
+        ("observers = 2", "observers = 1"),
+        ("next_number = 3", "next_number = 2"),
+        ("received = 41000000000", "received = 19000000000"),
+        ("sent = 11000000000", "sent = 17000000000"),
+        ("buys = 3", "buys = 5"),
+    ] {
+        assert!(text.contains(old), "{old}\n{text}");
+        assert!(
+            matches!(load(&text.replace(old, new), &base()), Err(Error::Invalid(_))),
+            "{old} -> {new} was accepted"
+        );
+    }
+    // Un autre catalogue change les numéros : chaque sujet suit sa ressource.
+    let larger = catalog("schema_version = 1\n[[resources]]\nid = \"shop:axle\"\nunit = \"piece\"");
+    let moved = load(&text, &larger).unwrap().engine;
+    let wood = larger.resource_id("shop:wood").unwrap();
+    let subject = Subject::Stock {
+        place: world.yard,
+        resource: wood,
+    };
+    let facts = |engine: &Engine, subject| engine.known(rival, subject).map(|known| known.facts);
+    assert!(facts(&engine, stock).is_some());
+    assert_eq!(facts(&moved, subject), facts(&engine, stock));
 }

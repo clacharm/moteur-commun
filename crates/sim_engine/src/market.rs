@@ -128,6 +128,46 @@ pub struct Quote {
     pub shortfall: Option<Shortfall>,
 }
 
+/// État d'un marché à une date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketView {
+    /// Marchandise présente : elle fixe le prix.
+    pub stock: u64,
+    /// Marchandise non réservée, qui peut être achetée.
+    pub free: u64,
+    /// Place pour la marchandise.
+    pub room: u64,
+    /// Argent disponible.
+    pub money: u64,
+    /// Place pour l'argent.
+    pub money_room: u64,
+    /// Ce que le marché payait pour la prochaine unité, donné pour un lot.
+    pub buys: Option<u64>,
+    /// Ce qu'il demandait pour la prochaine unité, donné pour un lot.
+    pub sells: Option<u64>,
+}
+
+impl MarketView {
+    pub(crate) fn is_consistent(&self, prices: &Prices) -> bool {
+        self.free <= self.stock
+            && prices.is_consistent()
+            && self.buys == prices.offer(Side::Sell, self.stock).map(|(price, _)| price)
+            && self.sells == prices.offer(Side::Buy, self.stock).map(|(price, _)| price)
+    }
+}
+
+/// Quantité présente, et quantité non réservée.
+fn held(stores: &Stores, place: InventoryId, resource: ResourceId) -> (u64, u64) {
+    stores
+        .balance(place, resource)
+        .map_or((0, 0), |balance| (balance.total, balance.free()))
+}
+
+fn room(stores: &Stores, place: InventoryId, resource: ResourceId) -> u64 {
+    stores.room_for(place, resource).unwrap_or(0)
+}
+
 /// Palier qui s'applique à un stock, et stock du palier suivant.
 fn step_at(steps: &[PriceStep], stock: u64) -> Option<(PriceStep, Option<u64>)> {
     let next = steps.partition_point(|step| step.from <= stock);
@@ -136,6 +176,21 @@ fn step_at(steps: &[PriceStep], stock: u64) -> Option<(PriceStep, Option<u64>)> 
 }
 
 impl Prices {
+    /// Prix, et nombre d'unités auxquelles il s'applique. L'unité qui fait
+    /// passer le stock de 7 à 8 a le même palier que celle qui le ramène de 8 à 7.
+    fn offer(&self, side: Side, stock: u64) -> Option<(u64, u64)> {
+        match side {
+            Side::Sell => {
+                let (step, next) = step_at(&self.buys, stock)?;
+                Some((step.price, next.map_or(u64::MAX, |next| next - stock)))
+            }
+            Side::Buy => {
+                let (step, _) = step_at(&self.sells, stock.checked_sub(1)?)?;
+                Some((step.price, stock - step.from))
+            }
+        }
+    }
+
     /// Vérifie l'ordre des paliers, et qu'acheter puis revendre ne rapporte jamais.
     pub fn is_consistent(&self) -> bool {
         let ordered = |steps: &[PriceStep]| {
@@ -156,37 +211,43 @@ impl Market {
     /// Prix de la prochaine unité pour un client, donné pour un lot, quand le marché a
     /// ce stock. `None` : pas d'offre. Pour un total exact, voir [`crate::Engine::quote`].
     pub fn price(&self, side: Side, stock: u64) -> Option<u64> {
-        self.offer(side, stock).map(|(price, _)| price)
+        self.prices.offer(side, stock).map(|(price, _)| price)
     }
 
-    /// Prix, et nombre d'unités auxquelles il s'applique. L'unité qui fait
-    /// passer le stock de 7 à 8 a le même palier que celle qui le ramène de 8 à 7.
-    fn offer(&self, side: Side, stock: u64) -> Option<(u64, u64)> {
-        match side {
-            Side::Sell => {
-                let (step, next) = step_at(&self.prices.buys, stock)?;
-                Some((step.price, next.map_or(u64::MAX, |next| next - stock)))
-            }
-            Side::Buy => {
-                let (step, _) = step_at(&self.prices.sells, stock.checked_sub(1)?)?;
-                Some((step.price, stock - step.from))
-            }
+    /// État présent, pour un échange ou une observation.
+    pub(crate) fn view(&self, stores: &Stores) -> MarketView {
+        let (stock, free) = held(stores, self.place, self.resource);
+        MarketView {
+            stock,
+            free,
+            room: room(stores, self.place, self.resource),
+            money: held(stores, self.till, self.money).1,
+            money_room: room(stores, self.till, self.money),
+            buys: self.price(Side::Sell, stock),
+            sells: self.price(Side::Buy, stock),
         }
     }
 
     fn quote(&self, trade: &Trade, stores: &Stores) -> Quote {
-        let free = |place, resource| {
-            stores
-                .balance(place, resource)
-                .map_or(0, |balance| balance.free())
+        self.quote_for(&self.view(stores), trade, stores)
+    }
+
+    /// Calcule un échange pour un état du marché, présent ou passé. Le client, lui, est
+    /// toujours pris dans son état présent.
+    fn quote_for(&self, view: &MarketView, trade: &Trade, stores: &Stores) -> Quote {
+        let own = |resource| {
+            let place = if resource == self.money {
+                trade.purse
+            } else {
+                trade.goods
+            };
+            (held(stores, place, resource).1, room(stores, place, resource))
         };
-        let room = |place, resource| stores.room_for(place, resource).unwrap_or(0);
-        let (seller, buyer, payer, earner) = match trade.side {
-            Side::Sell => (trade.goods, self.place, self.till, trade.purse),
-            Side::Buy => (self.place, trade.goods, trade.purse, self.till),
+        let (goods, purse) = (own(self.resource), own(self.money));
+        let (stock, space, money, pocket) = match trade.side {
+            Side::Sell => (goods.0, view.room, view.money, purse.1),
+            Side::Buy => (view.free, goods.1, purse.0, view.money_room),
         };
-        let (stock, space) = (free(seller, self.resource), room(buyer, self.resource));
-        let (money, pocket) = (free(payer, self.money), room(earner, self.money));
         let most = trade.amount.min(stock).min(space);
         let mut shortfall = (most < trade.amount).then_some(if stock <= space {
             Shortfall::Stock
@@ -197,12 +258,11 @@ impl Market {
         let lot = u128::from(self.lot.get());
         let rounding = if trade.side == Side::Sell { lot - 1 } else { 0 };
         let budget = u128::from(money.min(pocket)) * lot + rounding;
-        let mut level = stores
-            .balance(self.place, self.resource)
-            .map_or(0, |balance| balance.total);
+        let mut level = view.stock;
         let (mut amount, mut value) = (0, 0_u128);
         while amount < most {
             let offer = self
+                .prices
                 .offer(trade.side, level)
                 .filter(|(price, _)| match trade.side {
                     Side::Sell => trade.limit.is_none_or(|limit| *price >= limit),
@@ -298,6 +358,21 @@ impl Markets {
 
     pub(crate) fn quote(&self, trade: &Trade, stores: &Stores) -> Result<Quote, Error> {
         Ok(self.check(trade)?.quote(trade, stores))
+    }
+
+    /// Calcule un échange d'après un état passé et les barèmes de cette date.
+    pub(crate) fn estimate(
+        &self,
+        trade: &Trade,
+        view: &MarketView,
+        prices: &Prices,
+        stores: &Stores,
+    ) -> Result<Quote, Error> {
+        let market = Market {
+            prices: prices.clone(),
+            ..self.check(trade)?.clone()
+        };
+        Ok(market.quote_for(view, trade, stores))
     }
 
     /// Échange ce qui peut l'être. La marchandise et l'argent bougent ensemble.

@@ -49,6 +49,11 @@ pub enum Command {
         market: MarketId,
         prices: Prices,
     },
+    Observe {
+        observer: ObserverId,
+        subject: Subject,
+        delay: Option<SimDuration>,
+    },
     Transfer(Line, InventoryId),
     TransferAll(Vec<(Line, InventoryId)>),
 }
@@ -87,6 +92,10 @@ pub enum Event {
     SourceChanged(SourceId, bool),
     Traded(Sequence, Quote),
     PricesChanged(MarketId),
+    Observed {
+        observation: Observation,
+        latest: bool,
+    },
     Transferred(Sequence),
     Refused(Sequence, Refusal),
 }
@@ -108,6 +117,7 @@ pub enum Error {
     InvalidSource,
     UnknownMarket,
     InvalidMarket,
+    UnknownObserver,
     InvalidTrade,
     UnknownStock,
     TimeOverflow,
@@ -142,6 +152,16 @@ pub fn add_market(&mut self, market: Market) -> Result<MarketId, Error>
 pub fn market(&self, id: MarketId) -> Option<&Market>
 pub fn quote(&self, trade: &Trade) -> Result<Quote, Error>
 pub fn set_prices(&mut self, id: MarketId, prices: Prices) -> Result<(), Error>
+pub fn add_observer(&mut self) -> ObserverId
+pub fn observe(
+    &mut self,
+    observer: ObserverId,
+    subject: Subject,
+    delay: Option<SimDuration>,
+) -> Result<(), Error>
+pub fn known(&self, observer: ObserverId, subject: Subject) -> Option<&Observation>
+pub fn observations(&self, observer: ObserverId) -> impl Iterator<Item = &Observation>
+pub fn estimate(&self, observer: ObserverId, trade: &Trade) -> Result<Option<Quote>, Error>
 pub fn stores(&self) -> &Stores
 pub fn stores_mut(&mut self) -> &mut Stores
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
@@ -181,6 +201,41 @@ pub fn drive(
     emit: impl FnMut(SimTime, Event),
 ) -> Result<(), Error>
 pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
+
+pub struct ObserverId(/* private */);
+
+// impl ObserverId
+pub fn number(self) -> u64
+
+pub enum Subject {
+    Market(MarketId),
+    Stock {
+        place: InventoryId,
+        resource: ResourceId,
+    },
+    Machine(MachineId),
+}
+
+pub enum Facts {
+    Market(MarketView),
+    Stock {
+        total: u64,
+        free: u64,
+        room: u64,
+    },
+    Machine(Status),
+}
+
+pub struct Observation {
+    pub observer: ObserverId,
+    pub subject: Subject,
+    pub sent: SimTime,
+    pub received: SimTime,
+    pub facts: Facts,
+}
+
+// impl Subject
+pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
 
 pub struct MarketId(/* private */);
 
@@ -236,6 +291,16 @@ pub struct Quote {
     pub amount: u64,
     pub total: u64,
     pub shortfall: Option<Shortfall>,
+}
+
+pub struct MarketView {
+    pub stock: u64,
+    pub free: u64,
+    pub room: u64,
+    pub money: u64,
+    pub money_room: u64,
+    pub buys: Option<u64>,
+    pub sells: Option<u64>,
 }
 
 // impl Prices
@@ -700,6 +765,7 @@ pub struct Names {
     pub circuits: BTreeMap<String, CircuitId>,
     pub sources: BTreeMap<String, SourceId>,
     pub markets: BTreeMap<String, MarketId>,
+    pub observers: BTreeMap<String, ObserverId>,
 }
 
 pub struct Scenario {
@@ -788,6 +854,12 @@ pub enum Request {
         battery: BatteryId,
         priority: Option<u32>,
     },
+    AddObserver,
+    Observe {
+        observer: ObserverId,
+        subject: Subject,
+        delay: Option<SimDuration>,
+    },
     AddMarket(Market),
     AddCircuit(Circuit),
     SetCircuit {
@@ -816,6 +888,7 @@ pub enum Answer {
     MachineAdded(MachineId),
     BatteryAdded(BatteryId),
     CircuitAdded(CircuitId),
+    ObserverAdded(ObserverId),
     MarketAdded(MarketId),
     StockRefused(Refusal),
 }
@@ -891,6 +964,13 @@ pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, machine: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
 pub fn set_recharge_priority(&mut self, battery: BatteryId, priority: Option<u32>) -> Result<(), Error>
+pub fn add_observer(&mut self) -> ObserverId
+pub fn observe(
+    &mut self,
+    observer: ObserverId,
+    subject: Subject,
+    delay: Option<SimDuration>,
+) -> Result<(), Error>
 pub fn add_market(&mut self, market: Market) -> Result<MarketId, Error>
 pub fn add_circuit(&mut self, circuit: Circuit) -> Result<CircuitId, Error>
 pub fn set_circuit(&mut self, machine: MachineId, link: Option<HeatLink>) -> Result<(), Error>
