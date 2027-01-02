@@ -25,6 +25,7 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Do something once, at a given date | `Engine::schedule`, then react to `Event::Due` |
 | Store things, reserve them, move them | `resources::Stores`, or `Engine::stores_mut` |
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
+| Share one power source between machines and recharges | `Engine::set_power_limit` and `Engine::set_recharge_priority` |
 | Run machines on a battery | `industry::Battery` and `Engine::set_battery` |
 | Heat machines up and cool them | `industry::Circuit` and `Engine::set_circuit` |
 | Wear machines out and maintain them | `industry::Maintenance` and `Engine::set_maintenance` |
@@ -369,10 +370,65 @@ assert_eq!(started, Some(SimTime(50 * SECOND)));
 - A cycle starts only if the battery already holds all its energy, so a machine never runs dry during a cycle. The energy that a recharge would bring during the cycle does not count. A cycle larger than the battery never starts.
 - `battery` gives the capacity, the charge, the part reserved by the cycles in progress and the recharge power; `free()` gives what is left for new cycles. The values are exact at any date, and `Power::time_for` gives the time needed to supply an energy.
 - `Command::SetRecharge` is dated and answers with `Event::RechargeChanged`. A power of zero unplugs the battery. `set_recharge` does the same between two runs. A battery can recharge while its machines work, and a full one takes no more than it gives.
-- A machine on a battery does not depend on `set_power_limit` or `set_energy_budget`, and `power_used` and `energy_used` do not count it.
-- **The recharge is not taken from the common power.** If one reactor feeds both machines and batteries, share its power yourself: lower `set_power_limit` by what you give to the batteries.
+- A machine on a battery does not depend on `set_power_limit` or `set_energy_budget`, and `power_used` and `energy_used` do not count it. They count the recharge, if it is taken from the common power.
+- By default, the recharge has its own source and is not taken from the common power. To take it from the same reactor as the machines, see [One reactor for machines and batteries](#one-reactor-for-machines-and-batteries).
 - Machines that share a battery start by priority, as usual, but nothing is kept for a machine that waits: small cycles may keep a larger one waiting. Give each robot its own battery to avoid this.
 - `set_battery` applies to the next cycles. A cycle in progress keeps its source.
+
+### One reactor for machines and batteries
+
+`set_recharge_priority(battery, Some(rank))` takes the recharge of a battery from the common power. Machines and recharges are then served by rank, the smallest number first.
+
+```rust
+use simwright::engine::{Command, Engine, Event, SimDuration, SimTime};
+use simwright::industry::{Battery, Recipe};
+use simwright::resources::ResourceId;
+use simwright::units::{Energy, Power};
+
+const SECOND: u64 = 1_000_000_000;
+let watts = |value| Power::from_watts(value).unwrap();
+let metal = ResourceId(1);
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let hold = engine.stores_mut().add_inventory().unwrap();
+engine.stores_mut().open(hold, metal, 100, 0).unwrap();
+engine.set_power_limit(Some(watts(1_000))); // the reactor
+let refinery = engine.add_machine(Recipe {
+    inputs: vec![],
+    outputs: vec![(metal, 1)],
+    duration: SimDuration::from_secs(10).unwrap(),
+    power: watts(600),
+    heat: None,
+}, hold, hold);
+engine.set_priority(refinery, 2).unwrap();
+let robot = engine.add_battery(Battery {
+    capacity: Energy::from_joules(10_000),
+    charge: Energy::default(),
+    recharge: watts(500), // at most
+});
+engine.set_recharge_priority(robot, Some(1)).unwrap(); // before the refinery
+
+// 500 W are left: the refinery waits until the battery is full.
+let mut started = None;
+engine.run_until(SimTime(25 * SECOND), |at, event| {
+    if event == Event::Started(refinery) {
+        started = Some(at);
+    }
+}).unwrap();
+assert_eq!(started, Some(SimTime(20 * SECOND)));
+
+// The reactor gets weaker: the cycle still ends.
+let weaker = Command::SetPowerLimit { limit: Some(watts(300)) };
+engine.submit(SimTime(26 * SECOND), weaker).unwrap();
+engine.run_until(SimTime(27 * SECOND), |_, _| {}).unwrap();
+assert_eq!(engine.power_used(), watts(600));
+```
+
+- At equal rank, machines go before recharges. Among batteries of the same rank, the first one added goes first.
+- **A recharge can be reduced at any time, a cycle never.** A recharge takes what is left at its rank, even if it is less than requested, and gives it back as soon as a machine of a smaller or equal rank can start. A machine that waits for power does not hold any.
+- `battery` gives the power requested (`recharge`), the power really `received` and the `priority`. A full battery takes only what its own machines use, and leaves the rest at the exact date when it is full.
+- `Command::SetPowerLimit { limit }` is dated and answers with `Event::PowerLimitChanged`. When the limit goes down, recharges are reduced at once and cycles in progress end, so `power_used` can be above the limit until then.
+- `Command::SetRechargePriority { battery, priority }` is dated too, with `Event::RechargePriorityChanged`. `None` gives the battery its own source again.
+- `power_used` and `energy_used` count these recharges, and `set_energy_budget` limits them: they stop when the budget is spent.
 
 ### Heat
 
@@ -590,10 +646,10 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `recharge_priority = { battery, value }` (without `value`: its own source), `power_limit = { power_w }` (without `power_w`: no limit), `heat_load = { circuit, power_w }`, `cooling = { circuit, steps }`, `source = { source, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
-- A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). A machine uses it with `battery = "<battery>"`.
+- A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). With `recharge_priority`, the recharge is taken from the common power, at this rank. A machine uses it with `battery = "<battery>"`.
 - A heat circuit is a table of `[[circuits]]`, with `id`, `cooling = [{ from_j, power_w }]`, `heat_j` and `load_w` (0 by default) and `alert_j` (no alert by default). `from_j` is 0 by default. A machine uses it with `circuit = "<circuit>"`, and `heat_limit_j` if it must stop when the circuit is too hot.
 - A machine wears out with `maintenance = { limit, wear, recipe, repair, from, to }`. `repair` is optional, `wear` is 0 and `to` is the same inventory as `from` by default.
 - Random deliveries are tables of `[[sources]]`, with `id`, `seed`, `shortest_seconds`, `longest_seconds`, `to` and `lots = [{ resource, least, most, weight }]`. `weight` is 1 by default. The key of a source is part of its seed, so two sources may share the same `seed`.
@@ -723,7 +779,7 @@ let replayed = game.journal().replay(|_, _| {}).unwrap();
 assert!(replayed.same_world(game.engine()));
 ```
 
-- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
+- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_recharge_priority`, `add_circuit`, `set_circuit`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
 - A new machine starts at the next advance, at the current date. Make all its settings before that advance. With `set_cycles(machine, Some(0))`, it waits.
 - To add something at a given date, take an appointment with `schedule`, advance to this date, then add it.
 - `open` may bring an initial stock out of nothing. To pay for a purchase or move goods, use `Command::Transfer`.

@@ -24,6 +24,13 @@ pub enum Command {
         cycles: Option<u64>,
     },
     SetRecharge(BatteryId, Power),
+    SetRechargePriority {
+        battery: BatteryId,
+        priority: Option<u32>,
+    },
+    SetPowerLimit {
+        limit: Option<Power>,
+    },
     SetHeatLoad(CircuitId, Power),
     SetCooling {
         circuit: CircuitId,
@@ -60,6 +67,8 @@ pub enum Event {
     CyclesChanged(MachineId, Option<u64>),
     RecipeChanged(MachineId),
     RechargeChanged(BatteryId, Power),
+    RechargePriorityChanged(BatteryId, Option<u32>),
+    PowerLimitChanged(Option<Power>),
     Overheated(CircuitId),
     Cooled(CircuitId),
     HeatLoadChanged(CircuitId, Power),
@@ -137,6 +146,7 @@ pub fn wear(&self, id: MachineId) -> Option<Wear>
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
 pub fn set_recharge(&mut self, id: BatteryId, power: Power) -> Result<(), Error>
+pub fn set_recharge_priority(&mut self, id: BatteryId, priority: Option<u32>) -> Result<(), Error>
 pub fn battery(&self, id: BatteryId) -> Option<BatteryState>
 pub fn add_circuit(&mut self, circuit: Circuit) -> Result<CircuitId, Error>
 pub fn set_circuit(&mut self, id: MachineId, link: Option<HeatLink>) -> Result<(), Error>
@@ -386,13 +396,19 @@ pub fn wear(&self, id: MachineId) -> Option<Wear>
 pub fn add_battery(&mut self, now: SimTime, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> bool
 pub fn set_recharge(&mut self, now: SimTime, id: BatteryId, power: Power) -> Option<bool>
+pub fn set_recharge_priority(
+    &mut self,
+    now: SimTime,
+    id: BatteryId,
+    priority: Option<u32>,
+) -> Option<bool>
 pub fn battery(&self, now: SimTime, id: BatteryId) -> Option<BatteryState>
 pub fn add_circuit(&mut self, now: SimTime, circuit: Circuit) -> Option<CircuitId>
 pub fn set_circuit(&mut self, id: MachineId, link: Option<HeatLink>) -> bool
 pub fn set_heat_load(&mut self, now: SimTime, id: CircuitId, power: Power) -> Option<bool>
 pub fn set_cooling(&mut self, now: SimTime, id: CircuitId, cooling: Vec<CoolingStep>) -> Option<bool>
 pub fn circuit(&self, now: SimTime, id: CircuitId) -> Option<CircuitState>
-pub fn set_power_limit(&mut self, limit: Option<Power>)
+pub fn set_power_limit(&mut self, limit: Option<Power>) -> bool
 pub fn set_energy_budget(&mut self, budget: Option<Energy>)
 pub fn set_enabled(&mut self, id: MachineId, enabled: bool) -> Option<bool>
 pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> bool
@@ -425,6 +441,8 @@ pub struct BatteryState {
     pub charge: Energy,
     pub reserved: Energy,
     pub recharge: Power,
+    pub received: Power,
+    pub priority: Option<u32>,
 }
 
 // impl BatteryState
@@ -689,6 +707,10 @@ pub enum Request {
         machine: MachineId,
         battery: Option<BatteryId>,
     },
+    SetRechargePriority {
+        battery: BatteryId,
+        priority: Option<u32>,
+    },
     AddCircuit(Circuit),
     SetCircuit {
         machine: MachineId,
@@ -789,6 +811,7 @@ pub fn set_unit_space(
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
 pub fn set_battery(&mut self, machine: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
+pub fn set_recharge_priority(&mut self, battery: BatteryId, priority: Option<u32>) -> Result<(), Error>
 pub fn add_circuit(&mut self, circuit: Circuit) -> Result<CircuitId, Error>
 pub fn set_circuit(&mut self, machine: MachineId, link: Option<HeatLink>) -> Result<(), Error>
 pub fn set_maintenance(

@@ -192,6 +192,12 @@ impl Texts {
                 [("date", &date), ("machine", &name), ("reason", &detail)];
             self.say(key, &arguments)
         };
+        let battery = |key, id, power: u64| {
+            let name = name(&names.batteries, id);
+            let arguments: [(&str, &dyn Display); 3] =
+                [("date", &date), ("battery", &name), ("power", &power)];
+            self.say(key, &arguments)
+        };
         let circuit = |key, id, power: u64| {
             let name = name(&names.circuits, id);
             let arguments: [(&str, &dyn Display); 3] =
@@ -237,12 +243,16 @@ impl Texts {
                 self.say(key, &[("date", &date), ("source", &source)])
             }
             Event::RecipeChanged(id) => machine("cli.event.recipe", id, ""),
-            Event::RechargeChanged(id, power) => {
-                let battery = name(&names.batteries, id);
-                let arguments: [(&str, &dyn Display); 3] =
-                    [("date", &date), ("battery", &battery), ("power", &watts(power))];
-                self.say("cli.event.recharge", &arguments)
+            Event::RechargeChanged(id, power) => battery("cli.event.recharge", id, watts(power)),
+            Event::RechargePriorityChanged(id, Some(priority)) => {
+                battery("cli.event.recharge_priority", id, priority.into())
             }
+            Event::RechargePriorityChanged(id, None) => battery("cli.event.recharge_own", id, 0),
+            Event::PowerLimitChanged(Some(power)) => {
+                let power = watts(power);
+                self.say("cli.event.power_limit", &[("date", &date), ("power", &power)])
+            }
+            Event::PowerLimitChanged(None) => self.say("cli.event.power_unlimited", &[("date", &date)]),
             Event::Overheated(id) => circuit("cli.event.overheated", id, 0),
             Event::Cooled(id) => circuit("cli.event.cooled", id, 0),
             Event::HeatLoadChanged(id, power) => circuit("cli.event.heat_load", id, watts(power)),
@@ -305,13 +315,19 @@ impl Texts {
             let Some(state) = engine.battery(*id) else {
                 continue;
             };
-            let arguments: [(&str, &dyn Display); 4] = [
+            let arguments: [(&str, &dyn Display); 5] = [
                 ("battery", battery),
                 ("charge", &state.charge.joules().0),
                 ("capacity", &state.capacity.joules().0),
                 ("power", &watts(state.recharge)),
+                ("received", &watts(state.received)),
             ];
-            println!("  {}", self.say("cli.battery", &arguments));
+            let key = if state.priority.is_some() {
+                "cli.battery.shared"
+            } else {
+                "cli.battery"
+            };
+            println!("  {}", self.say(key, &arguments));
         }
         if !world.names.circuits.is_empty() {
             println!("\n{}", self.say("cli.circuits", &[]));

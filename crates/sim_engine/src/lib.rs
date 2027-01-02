@@ -64,6 +64,19 @@ pub enum Command {
     },
     /// Fixe la puissance de recharge d'une batterie. Nulle : la batterie est débranchée.
     SetRecharge(BatteryId, Power),
+    /// Branche la recharge d'une batterie sur l'alimentation commune, ou l'en retire.
+    SetRechargePriority {
+        /// Batterie concernée.
+        battery: BatteryId,
+        /// Rang de la recharge, ou `None` : sa propre source.
+        priority: Option<u32>,
+    },
+    /// Fixe la puissance commune, par exemple après une panne. Les cycles en cours se
+    /// terminent ; les recharges communes diminuent aussitôt.
+    SetPowerLimit {
+        /// Puissance disponible, ou `None` : sans limite.
+        limit: Option<Power>,
+    },
     /// Fixe la chaleur versée dans un circuit par autre chose que les machines.
     SetHeatLoad(CircuitId, Power),
     /// Remplace les paliers de refroidissement d'un circuit, par exemple après une panne.
@@ -112,6 +125,8 @@ impl Command {
             | Self::SetPriority(..)
             | Self::SetKeepInputs(..)
             | Self::SetRecharge(..)
+            | Self::SetRechargePriority { .. }
+            | Self::SetPowerLimit { .. }
             | Self::SetHeatLoad(..)
             | Self::SetCooling { .. }
             | Self::Maintain(_)
@@ -154,6 +169,10 @@ pub enum Event {
     RecipeChanged(MachineId),
     /// La puissance de recharge d'une batterie a changé.
     RechargeChanged(BatteryId, Power),
+    /// La recharge d'une batterie a changé de rang ou de source.
+    RechargePriorityChanged(BatteryId, Option<u32>),
+    /// La puissance commune a changé.
+    PowerLimitChanged(Option<Power>),
     /// La chaleur d'un circuit dépasse son seuil d'alerte.
     Overheated(CircuitId),
     /// La chaleur d'un circuit ne dépasse plus son seuil d'alerte.
@@ -586,7 +605,9 @@ impl Engine {
             Command::SetSource(id, _) if self.source(id).is_none() => {
                 return Err(Error::UnknownSource);
             }
-            Command::SetRecharge(id, _) if self.battery(id).is_none() => {
+            Command::SetRecharge(id, _) | Command::SetRechargePriority { battery: id, .. }
+                if self.battery(id).is_none() =>
+            {
                 return Err(Error::UnknownBattery);
             }
             Command::SetHeatLoad(id, _) | Command::SetCooling { circuit: id, .. }
@@ -790,8 +811,8 @@ impl Engine {
     }
 
     /// Fixe la puissance de recharge d'une batterie, nulle si elle est débranchée.
-    /// Cette puissance n'est pas prise sur la puissance commune : l'application
-    /// partage elle-même sa source. Pendant la simulation, préférer
+    /// Cette puissance a sa propre source, sauf si [`Engine::set_recharge_priority`] la
+    /// branche sur l'alimentation commune : c'est alors un maximum. Pendant la simulation, préférer
     /// [`Command::SetRecharge`], qui est datée.
     ///
     /// # Errors
@@ -800,6 +821,24 @@ impl Engine {
         let changed = self
             .factory
             .set_recharge(self.now, id, power)
+            .ok_or(Error::UnknownBattery)?;
+        self.changed |= changed;
+        Ok(())
+    }
+
+    /// Branche la recharge d'une batterie sur l'alimentation commune, à un rang, ou lui
+    /// rend sa propre source avec `None`, comme au départ. Les machines et les recharges
+    /// se servent par rang, le plus petit d'abord ; à rang égal, les machines passent
+    /// avant. Une recharge prend ce qui reste, même moins que demandé, et cède sa
+    /// puissance dès qu'une machine de rang plus petit ou égal peut partir. Pendant la
+    /// simulation, préférer [`Command::SetRechargePriority`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse une batterie inconnue.
+    pub fn set_recharge_priority(&mut self, id: BatteryId, priority: Option<u32>) -> Result<(), Error> {
+        let changed = self
+            .factory
+            .set_recharge_priority(self.now, id, priority)
             .ok_or(Error::UnknownBattery)?;
         self.changed |= changed;
         Ok(())
@@ -881,7 +920,8 @@ impl Engine {
         self.factory.status(id)
     }
 
-    /// Fixe la puissance commune aux machines. `None` : sans limite.
+    /// Fixe la puissance commune aux machines et aux recharges branchées dessus. `None` :
+    /// sans limite. Pendant la simulation, préférer [`Command::SetPowerLimit`], qui est datée.
     pub fn set_power_limit(&mut self, limit: Option<Power>) {
         self.changed = true;
         self.factory.set_power_limit(limit);
@@ -893,13 +933,14 @@ impl Engine {
         self.factory.set_energy_budget(budget);
     }
 
-    /// Puissance prise à l'alimentation commune par les machines en marche.
+    /// Puissance prise à l'alimentation commune par les machines en marche et par les
+    /// recharges qui y sont branchées. Peut dépasser une limite qui vient de baisser.
     pub fn power_used(&self) -> Power {
         self.factory.power_used()
     }
 
-    /// Énergie prise à l'alimentation commune jusqu'à la date courante. Les batteries
-    /// et leur recharge n'y sont pas comptées.
+    /// Énergie prise à l'alimentation commune jusqu'à la date courante. Une batterie
+    /// y compte par sa recharge, si elle est branchée dessus, et jamais par ses cycles.
     pub fn energy_used(&self) -> Energy {
         self.factory.energy_used(self.now)
     }
@@ -970,12 +1011,16 @@ impl Engine {
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
                 Action::Apply(Command::SetSource(id, _)) => self.source(id).is_some(),
-                Action::Apply(Command::SetRecharge(id, _)) => self.battery(id).is_some(),
+                Action::Apply(
+                    Command::SetRecharge(id, _) | Command::SetRechargePriority { battery: id, .. },
+                ) => self.battery(id).is_some(),
                 Action::Apply(Command::SetHeatLoad(id, _)) => self.circuit(id).is_some(),
                 Action::Apply(Command::SetCooling { circuit, ref cooling }) => {
                     self.circuit(circuit).is_some() && is_cooling(cooling)
                 }
-                Action::Apply(Command::Transfer(..) | Command::TransferAll(_)) => true,
+                Action::Apply(
+                    Command::Transfer(..) | Command::TransferAll(_) | Command::SetPowerLimit { .. },
+                ) => true,
                 Action::Update(id) => {
                     updates.insert(id)
                         && self.systems.get(&id).is_some_and(|system| {
@@ -1168,6 +1213,18 @@ impl Engine {
                 if self.factory.set_recharge(self.now, id, power) == Some(true) {
                     self.changed = true;
                     emit(self.now, Event::RechargeChanged(id, power));
+                }
+            }
+            Command::SetRechargePriority { battery, priority } => {
+                if self.factory.set_recharge_priority(self.now, battery, priority) == Some(true) {
+                    self.changed = true;
+                    emit(self.now, Event::RechargePriorityChanged(battery, priority));
+                }
+            }
+            Command::SetPowerLimit { limit } => {
+                if self.factory.set_power_limit(limit) {
+                    self.changed = true;
+                    emit(self.now, Event::PowerLimitChanged(limit));
                 }
             }
             Command::SetHeatLoad(id, power) => {

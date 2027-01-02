@@ -221,12 +221,13 @@ impl Builder<'_> {
         }
     }
 
-    /// Sans `charge_j`, la batterie est pleine. Sans `recharge_w`, elle est débranchée.
+    /// Sans `charge_j`, la batterie est pleine. Sans `recharge_w`, elle est débranchée. Sans
+    /// `recharge_priority`, sa recharge a sa propre source.
     fn battery(&mut self, item: Item<'_>, engine: &mut Engine) {
         self.reader.only(
             item.table,
             item.path,
-            &["id", "capacity_j", "charge_j", "recharge_w"],
+            &["id", "capacity_j", "charge_j", "recharge_w", "recharge_priority"],
         );
         let key = self.key(item, "id");
         let joules = |value| Some(Energy::from_joules(value));
@@ -237,16 +238,19 @@ impl Builder<'_> {
         let recharge = self
             .optional(item, "recharge_w", Power::from_watts)
             .unwrap_or_default();
+        let priority = self.optional(item, "recharge_priority", |value| u32::try_from(value).ok());
         let id = capacity.map(|capacity| {
             if charge.is_some_and(|charge| charge > capacity) {
                 self.expected(item, "charge_j", "a charge within the capacity");
             }
-            engine.add_battery(Battery {
+            let id = engine.add_battery(Battery {
                 capacity,
                 charge: charge.unwrap_or(capacity),
                 recharge,
-            })
+            });
+            (id, engine.set_recharge_priority(id, priority))
         });
+        let id = id.and_then(|(id, shared)| shared.is_ok().then_some(id));
         if let Some(key) = key {
             self.declare(item, &key, |builder| &mut builder.batteries, id);
         }
@@ -521,7 +525,7 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 12] = [
+        const ACTIONS: [&str; 14] = [
             "start",
             "stop",
             "maintain",
@@ -530,6 +534,8 @@ impl Builder<'_> {
             "cycles",
             "keep_inputs",
             "recharge",
+            "recharge_priority",
+            "power_limit",
             "heat_load",
             "cooling",
             "source",
@@ -548,6 +554,8 @@ impl Builder<'_> {
                 "cycles",
                 "keep_inputs",
                 "recharge",
+                "recharge_priority",
+                "power_limit",
                 "heat_load",
                 "cooling",
                 "source",
@@ -567,6 +575,26 @@ impl Builder<'_> {
         let command = match chosen[..] {
             ["transfer"] => self.transfer(item),
             ["recharge"] => self.recharge(item),
+            ["recharge_priority"] => {
+                let path = &join(item.path, "recharge_priority");
+                self.details(item, "recharge_priority", path).and_then(|item| {
+                    self.reader.only(item.table, path, &["battery", "value"]);
+                    let battery = self.find(item, "battery", |builder| &builder.batteries);
+                    let priority = self.optional(item, "value", |value| u32::try_from(value).ok());
+                    Some(Command::SetRechargePriority {
+                        battery: battery?,
+                        priority,
+                    })
+                })
+            }
+            ["power_limit"] => {
+                let path = &join(item.path, "power_limit");
+                self.details(item, "power_limit", path).map(|item| {
+                    self.reader.only(item.table, path, &["power_w"]);
+                    let limit = self.optional(item, "power_w", Power::from_watts);
+                    Command::SetPowerLimit { limit }
+                })
+            }
             ["heat_load"] => {
                 let path = &join(item.path, "heat_load");
                 self.details(item, "heat_load", path).and_then(|item| {
@@ -617,7 +645,7 @@ impl Builder<'_> {
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, heat_load, cooling, source and transfer",
+                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None

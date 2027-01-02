@@ -479,3 +479,45 @@ cooling = { circuit = "workshop:loop", steps = [{ power_w = 300 }] }
         assert!(output.lines().any(|found| found == line), "{line}\n{output}");
     }
 }
+
+#[test]
+fn a_shared_recharge_is_shown() {
+    let folder = Folder::new("shared");
+    let text = read(SCENARIO)
+        + r#"
+[[batteries]]
+id = "workshop:pack"
+capacity_j = 20_000
+charge_j = 0
+recharge_w = 700
+recharge_priority = 3
+[[commands]]
+at_seconds = 2
+power_limit = { power_w = 1_300 }
+[[commands]]
+at_seconds = 3
+recharge_priority = { battery = "workshop:pack" }
+[[commands]]
+at_seconds = 4
+recharge_priority = { battery = "workshop:pack", value = 1 }
+[[commands]]
+at_seconds = 5
+power_limit = {}
+[[commands]]
+at_seconds = 6
+power_limit = { power_w = 1_100 }
+"#;
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) =
+        run(&["run", &scenario, "--content", CONTENT, "--until", "7", "--events"]);
+    assert!(success, "{errors}");
+    for line in [
+        "2 s, puissance commune : 1300 W",
+        "3 s, workshop:pack : recharge par sa propre source",
+        "4 s, workshop:pack : recharge commune, priorité 1",
+        "5 s, puissance commune sans limite",
+        "  workshop:pack : 2100 sur 20000 J, reçoit 100 W sur 700 W demandés",
+    ] {
+        assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+    }
+}

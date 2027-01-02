@@ -36,8 +36,13 @@ pub struct BatteryState {
     pub charge: Energy,
     /// Part de la charge promise aux cycles en cours.
     pub reserved: Energy,
-    /// Puissance de recharge. Une batterie pleine ne prend que ce qu'elle fournit.
+    /// Puissance de recharge demandée.
     pub recharge: Power,
+    /// Puissance réellement reçue. Une batterie pleine ne prend que ce qu'elle fournit,
+    /// et une batterie branchée sur l'alimentation commune ce qui reste à son rang.
+    pub received: Power,
+    /// Rang de la recharge dans l'alimentation commune. `None` : elle a sa propre source.
+    pub priority: Option<u32>,
 }
 
 impl BatteryState {
@@ -55,6 +60,8 @@ pub(crate) struct Cell {
     pub(crate) state: BatteryState,
     /// Puissance prise par les cycles en cours.
     pub(crate) draw: Power,
+    /// Énergie prise à l'alimentation commune depuis le branchement.
+    pub(crate) taken: Energy,
 }
 
 impl Cell {
@@ -71,8 +78,11 @@ impl Cell {
                 charge: charge.min(capacity),
                 reserved: Energy::default(),
                 recharge,
+                received: recharge,
+                priority: None,
             },
             draw: Power::default(),
+            taken: Energy::default(),
         }
     }
 
@@ -82,8 +92,9 @@ impl Cell {
         let Some(elapsed) = elapsed else {
             return self;
         };
-        let (supplied, drawn) = (self.state.recharge.during(elapsed), self.draw.during(elapsed));
+        let (supplied, drawn) = (self.state.received.during(elapsed), self.draw.during(elapsed));
         let state = &mut self.state;
+        let before = state.charge;
         state.charge = match supplied.checked_sub(drawn) {
             Some(gain) => state
                 .charge
@@ -95,8 +106,42 @@ impl Cell {
                 .unwrap_or_default(),
         };
         state.reserved = state.reserved.checked_sub(drawn).unwrap_or_default();
+        if state.priority.is_some() {
+            // Ce qui est entré : la charge gagnée et ce que les cycles ont pris.
+            let entered = state
+                .charge
+                .checked_add(drawn)
+                .and_then(|total| total.checked_sub(before));
+            let taken = entered.and_then(|entered| self.taken.checked_add(entered));
+            self.taken = taken.unwrap_or(self.taken);
+        }
         self.since = now;
         self
+    }
+
+    /// État lu de l'extérieur, à la date de cette valeur.
+    pub(crate) fn read(&self) -> BatteryState {
+        BatteryState {
+            received: self.state.received.min(self.useful()),
+            ..self.state
+        }
+    }
+
+    /// Puissance que la batterie peut prendre : une batterie pleine compense seulement
+    /// ce qu'elle fournit.
+    pub(crate) fn useful(&self) -> Power {
+        if self.state.charge == self.state.capacity {
+            self.state.recharge.min(self.draw)
+        } else {
+            self.state.recharge
+        }
+    }
+
+    /// Date où la batterie sera pleine, si aucun débit ne change. `None` si elle l'est déjà.
+    pub(crate) fn full_at(&self) -> Option<SimTime> {
+        let missing = self.state.capacity.checked_sub(self.state.charge)?;
+        let delay = self.state.received.checked_sub(self.draw)?.time_for(missing)?;
+        self.since.checked_add(delay)
     }
 
     /// Promet l'énergie d'un cycle qui commence à la date de cette valeur.
@@ -118,19 +163,20 @@ impl Cell {
             capacity,
             charge,
             reserved,
-            recharge,
+            received,
+            ..
         } = self.state;
         if needed > capacity {
             return None;
         }
-        // Disponible à t : le plus petit de charge + recharge·t et de capacité + débit·t,
+        // Disponible à t : le plus petit de charge + ce qui entre et de capacité + débit·t,
         // moins ce qui est promis.
         let goal = needed.checked_add(reserved)?;
         let wait = |have: Energy, power: Power| match goal.checked_sub(have) {
             Some(missing) if missing > Energy::default() => power.time_for(missing).map(SimDuration::nanos),
             _ => Some(0),
         };
-        let delay = wait(charge, recharge)?.max(wait(capacity, self.draw)?);
+        let delay = wait(charge, received)?.max(wait(capacity, self.draw)?);
         self.since.0.checked_add(delay).map(SimTime)
     }
 }

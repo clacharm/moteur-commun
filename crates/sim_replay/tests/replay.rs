@@ -853,3 +853,34 @@ fn a_heat_circuit_added_during_the_game_is_replayed() {
     assert_eq!(events, log);
     assert_eq!(engine, *recorder.engine());
 }
+
+/// Robot acheté en cours de partie, rechargé par le réacteur, qui faiblit ensuite.
+#[test]
+fn a_shared_recharge_is_replayed() {
+    let mut world = world();
+    let mut log = Log::new();
+    run(&mut world.recorder, 20, &mut log);
+    let recorder = &mut world.recorder;
+    let battery = recorder.add_battery(Battery {
+        capacity: Energy::from_joules(9_000),
+        charge: Energy::default(),
+        recharge: Power::from_milliwatts(700_001),
+    });
+    recorder.set_recharge_priority(battery, Some(1)).unwrap();
+    recorder.set_recharge_priority(world.battery, Some(0)).unwrap();
+    recorder.set_recharge_priority(world.battery, None).unwrap();
+    for (second, limit) in [(40, Power::from_watts(900)), (70, None)] {
+        let command = Command::SetPowerLimit { limit };
+        recorder.submit(seconds(second), command).unwrap();
+    }
+    let command = Command::SetRechargePriority {
+        battery,
+        priority: None,
+    };
+    recorder.submit(seconds(90), command).unwrap();
+    run(recorder, 120, &mut log);
+    assert!(recorder.engine().battery(battery).unwrap().charge > Energy::from_joules(1_000));
+    let (engine, events) = replayed(&reload(recorder.journal()));
+    assert_eq!(events, log);
+    assert_eq!(engine, *recorder.engine());
+}

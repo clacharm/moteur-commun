@@ -98,6 +98,13 @@ pub enum Request {
         /// Batterie, ou `None` : l'alimentation commune.
         battery: Option<BatteryId>,
     },
+    /// Voir [`Recorder::set_recharge_priority`].
+    SetRechargePriority {
+        /// Batterie concernée.
+        battery: BatteryId,
+        /// Rang de la recharge, ou `None` : sa propre source.
+        priority: Option<u32>,
+    },
     /// Voir [`Recorder::add_circuit`].
     AddCircuit(Circuit),
     /// Voir [`Recorder::set_circuit`].
@@ -153,6 +160,7 @@ impl Request {
             | Self::LimitSpace { .. }
             | Self::AddBattery(_)
             | Self::SetBattery { .. }
+            | Self::SetRechargePriority { .. }
             | Self::AddCircuit(_)
             | Self::SetCircuit { .. }
             | Self::SetCycles { .. }
@@ -659,6 +667,15 @@ impl Recorder {
         self.change(Request::SetBattery { machine, battery })
     }
 
+    /// Branche la recharge d'une batterie sur l'alimentation commune. Voir
+    /// [`Engine::set_recharge_priority`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_recharge_priority`]. Le refus est noté aussi.
+    pub fn set_recharge_priority(&mut self, battery: BatteryId, priority: Option<u32>) -> Result<(), Error> {
+        self.change(Request::SetRechargePriority { battery, priority })
+    }
+
     /// Ajoute un circuit thermique. Voir [`Engine::add_circuit`].
     ///
     /// # Errors
@@ -862,6 +879,9 @@ fn answer(engine: &mut Engine, request: &Request) -> Answer {
         Request::AddBattery(battery) => Answer::BatteryAdded(engine.add_battery(*battery)),
         Request::SetBattery { machine, battery } => {
             done(engine.set_battery(*machine, *battery), Answer::Refused)
+        }
+        Request::SetRechargePriority { battery, priority } => {
+            done(engine.set_recharge_priority(*battery, *priority), Answer::Refused)
         }
         Request::AddCircuit(circuit) => engine
             .add_circuit(circuit.clone())

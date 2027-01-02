@@ -418,6 +418,13 @@ struct BatteryImage {
     capacity: Energy,
     charge: Energy,
     recharge: Power,
+    // Absents des sauvegardes de version 1 à 10, et sans branchement commun.
+    #[serde(default)]
+    priority: Option<u32>,
+    #[serde(default)]
+    received: Option<Power>,
+    #[serde(default)]
+    taken: Option<Energy>,
 }
 
 /// Ce que versent les cycles en cours est recalculé à la lecture.
@@ -537,6 +544,9 @@ impl From<Factory> for FactoryImage {
                     capacity: cell.state.capacity,
                     charge: cell.state.charge,
                     recharge: cell.state.recharge,
+                    priority: cell.state.priority,
+                    received: cell.state.priority.map(|_| cell.state.received),
+                    taken: cell.state.priority.map(|_| cell.taken),
                 })
                 .collect(),
             circuits: factory
@@ -597,15 +607,30 @@ impl TryFrom<FactoryImage> for Factory {
                 capacity,
                 charge,
                 recharge,
+                priority,
+                received,
+                taken,
             } = saved;
             let battery = Battery {
                 capacity,
                 charge,
                 recharge,
             };
-            (charge <= capacity)
-                .then(|| Cell::new(since, battery))
-                .ok_or("a battery holds more than its capacity")
+            if charge > capacity {
+                return Err("a battery holds more than its capacity");
+            }
+            let shared = priority.is_some();
+            if received.is_some() != shared
+                || taken.is_some() != shared
+                || received.is_some_and(|power| power > recharge)
+            {
+                return Err("the common supply of a battery is not consistent");
+            }
+            let mut cell = Cell::new(since, battery);
+            cell.state.priority = priority;
+            cell.state.received = received.unwrap_or(recharge);
+            cell.taken = taken.unwrap_or_default();
+            Ok(cell)
         });
         let circuits = image.circuits.into_iter().map(|CircuitImage { since, circuit }| {
             is_cooling(&circuit.cooling)
@@ -724,6 +749,10 @@ impl TryFrom<FactoryImage> for Factory {
             factory.machines.insert(id, machine);
             factory.update_waiting(id);
         }
+        for (id, cell) in (0..).map(BatteryId).zip(&factory.batteries) {
+            let place = cell.state.priority.map(|priority| (priority, id));
+            factory.shares.extend(place);
+        }
         for (id, tank) in (0..).map(CircuitId).zip(&factory.circuits) {
             factory.turns.extend(tank.turn().map(|date| (date, id)));
         }
@@ -747,11 +776,13 @@ pub struct Factory {
     energy_done: Energy,
     energy_committed: Energy,
     batteries: Vec<Cell>,
+    /// Batteries branchées sur l'alimentation commune, dans l'ordre de leur recharge.
+    shares: BTreeSet<(u32, BatteryId)>,
     circuits: Vec<Tank>,
     /// Prochain passage du seuil d'alerte de chaque circuit.
     turns: BTreeSet<(SimTime, CircuitId)>,
     /// Prochaine date où une batterie suffira, ou un circuit sera assez froid, pour une
-    /// machine qui l'attend. Calculée à la fin de chaque examen.
+    /// machine qui l'attend, ou bien où une recharge commune s'arrêtera. Calculée à la fin de chaque examen.
     retry: Option<SimTime>,
 }
 
@@ -902,13 +933,63 @@ impl Factory {
         if changed {
             *cell = cell.at(now);
             cell.state.recharge = power;
+            // Une recharge commune reçoit sa part au prochain examen.
+            cell.state.received = if cell.state.priority.is_some() {
+                cell.state.received.min(power)
+            } else {
+                power
+            };
         }
         Some(changed)
     }
 
+    /// Branche la recharge d'une batterie sur l'alimentation commune, à un rang, ou lui
+    /// rend sa propre source avec `None`. Renvoie `None` si la batterie est inconnue,
+    /// sinon indique si ce choix a changé.
+    pub fn set_recharge_priority(
+        &mut self,
+        now: SimTime,
+        id: BatteryId,
+        priority: Option<u32>,
+    ) -> Option<bool> {
+        let cell = self.batteries.get_mut(index(id.0))?;
+        let previous = cell.state.priority;
+        if previous == priority {
+            return Some(false);
+        }
+        *cell = cell.at(now);
+        cell.state.priority = priority;
+        if let Some(previous) = previous {
+            self.shares.remove(&(previous, id));
+        }
+        if let Some(priority) = priority {
+            self.shares.insert((priority, id));
+            if previous.is_none() {
+                // La part vient au prochain examen, avant que le temps ne passe.
+                cell.state.received = Power::default();
+            }
+        } else {
+            cell.state.received = cell.state.recharge;
+            let taken = std::mem::take(&mut cell.taken);
+            self.energy_done = self.energy_done.checked_add(taken).unwrap_or(self.energy_done);
+            self.energy_committed = self
+                .energy_committed
+                .checked_add(taken)
+                .unwrap_or(self.energy_committed);
+        }
+        Some(true)
+    }
+
+    /// Batteries branchées sur l'alimentation commune, à une date.
+    fn shared(&self, now: SimTime) -> impl Iterator<Item = Cell> {
+        self.shares
+            .iter()
+            .filter_map(move |&(_, id)| Some(self.cell(id)?.at(now)))
+    }
+
     /// Lit une batterie à une date.
     pub fn battery(&self, now: SimTime, id: BatteryId) -> Option<BatteryState> {
-        self.cell(id).map(|cell| cell.at(now).state)
+        self.cell(id).map(|cell| cell.at(now).read())
     }
 
     /// Ajoute un circuit thermique. Renvoie `None` si ses paliers ne sont pas dans l'ordre.
@@ -987,9 +1068,10 @@ impl Factory {
     }
 
     /// Fixe la puissance disponible. `None` : sans limite. Une baisse n'interrompt
-    /// aucun cycle, elle empêche les prochains départs.
-    pub fn set_power_limit(&mut self, limit: Option<Power>) {
-        self.power_limit = limit;
+    /// aucun cycle, elle empêche les prochains départs et réduit les recharges communes.
+    /// Indique si la limite a changé.
+    pub fn set_power_limit(&mut self, limit: Option<Power>) -> bool {
+        std::mem::replace(&mut self.power_limit, limit) != limit
     }
 
     /// Fixe l'énergie totale utilisable depuis le début. `None` : sans limite.
@@ -1071,13 +1153,19 @@ impl Factory {
         })
     }
 
-    /// Puissance prise à l'alimentation commune par les cycles en cours.
+    /// Puissance prise à l'alimentation commune par les cycles en cours et par les
+    /// recharges qui y sont branchées.
     pub fn power_used(&self) -> Power {
-        self.power_used
+        let recharges = self.shares.iter().filter_map(|&(_, id)| self.cell(id));
+        recharges
+            .map(|cell| cell.read().received)
+            .try_fold(self.power_used, Power::checked_add)
+            .unwrap_or(Power::from_milliwatts(u64::MAX))
     }
 
     /// Énergie prise à l'alimentation commune jusqu'à une date, cycles en cours
-    /// compris. Les batteries et leur recharge n'y sont pas comptées.
+    /// compris. Une batterie y compte par sa recharge, si elle est branchée dessus, et
+    /// jamais par ses cycles.
     pub fn energy_used(&self, now: SimTime) -> Energy {
         self.machines
             .values()
@@ -1087,8 +1175,9 @@ impl Factory {
                 let recipe = &machine.work(job.maintenance).recipe;
                 Some(recipe.power.during(SimDuration::from_nanos(elapsed)?))
             })
+            .chain(self.shared(now).map(|cell| cell.taken))
             .try_fold(self.energy_done, Energy::checked_add)
-            // Toujours inférieur à l'énergie engagée, qui est vérifiée au départ.
+            // Les cycles restent sous l'énergie engagée, qui est vérifiée au départ.
             .unwrap_or(self.energy_committed)
     }
 
@@ -1231,10 +1320,27 @@ impl Factory {
     /// Démarre chaque machine en service qui dispose de tout, par priorité puis par
     /// ordre de création. Une machine bloquée qui garde ses entrées les met de côté
     /// pour la suite de cet examen : la première servie n'attend donc jamais les suivantes.
+    ///
+    /// Partage aussi la puissance commune entre les recharges qui y sont branchées, à leur
+    /// rang et après les machines du même rang. Une recharge n'est jamais acquise : elle
+    /// est recalculée à chaque examen.
     pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change> {
         let mut changes = Vec::new();
         let mut kept = Kept::new();
-        self.waiting.retain(|&(_, id)| {
+        let mut common = self.common(now);
+        for &(_, id) in &self.shares {
+            if let Some(cell) = self.batteries.get_mut(index(id.0)) {
+                *cell = cell.at(now);
+                cell.state.received = Power::default();
+            }
+        }
+        let mut shares = self.shares.iter().copied().peekable();
+        self.waiting.retain(|&(rank, id)| {
+            while let Some((_, battery)) = shares.next_if(|&(share, _)| share < rank) {
+                if let Some(cell) = self.batteries.get_mut(index(battery.0)) {
+                    common.feed(cell);
+                }
+            }
             let Some(machine) = self.machines.get_mut(&id) else {
                 return false;
             };
@@ -1251,12 +1357,8 @@ impl Factory {
             let supply = match &cell {
                 Some(cell) => Supply::Battery(cell.at(now).state.free()),
                 None => Supply::Common {
-                    power_free: self
-                        .power_limit
-                        .map(|limit| limit.checked_sub(self.power_used).unwrap_or_default()),
-                    energy_left: self
-                        .energy_budget
-                        .map(|budget| budget.checked_sub(self.energy_committed).unwrap_or_default()),
+                    power_free: common.power_free,
+                    energy_left: common.energy_left,
                 },
             };
             let energy = recipe.power.during(recipe.duration);
@@ -1307,11 +1409,16 @@ impl Factory {
                         Source::Battery(started) => {
                             if let Some(cell) = &mut cell {
                                 **cell = started;
+                                // Déjà servie, une batterie pleine peut prendre davantage.
+                                if cell.state.priority.is_some_and(|share| share < rank) {
+                                    common.feed(cell);
+                                }
                             }
                         }
                         Source::Common(power, committed) => {
                             self.power_used = power;
                             self.energy_committed = committed;
+                            common.spend(recipe.power, energy);
                         }
                     }
                     let circuit = machine.link.map(|link| link.circuit);
@@ -1355,13 +1462,37 @@ impl Factory {
             }
             machine.is_waiting()
         });
-        self.plan_retry();
+        for (_, battery) in shares {
+            if let Some(cell) = self.batteries.get_mut(index(battery.0)) {
+                common.feed(cell);
+            }
+        }
+        self.plan_retry(now, &common);
         changes
     }
 
-    /// Cherche la première date où une batterie ou un circuit ne bloquera plus une machine. Les
+    /// Ce que l'alimentation commune peut encore donner, avant toute recharge.
+    fn common(&self, now: SimTime) -> Common {
+        let left = self.energy_budget.map(|budget| {
+            let mut taken = self.shared(now).map(|cell| cell.taken);
+            taken
+                .try_fold(self.energy_committed, Energy::checked_add)
+                .and_then(|used| budget.checked_sub(used))
+                .unwrap_or_default()
+        });
+        Common {
+            power_free: self
+                .power_limit
+                .map(|limit| limit.checked_sub(self.power_used).unwrap_or_default()),
+            energy_left: left,
+            granted: Power::default(),
+        }
+    }
+
+    /// Cherche la première date où une batterie ou un circuit ne bloquera plus une machine,
+    /// et où une recharge commune devra s'arrêter, batterie pleine ou budget épuisé. Les
     /// débits ne changent pas avant le prochain examen : cette date reste juste.
-    fn plan_retry(&mut self) {
+    fn plan_retry(&mut self, now: SimTime, common: &Common) {
         self.retry = None;
         if self.batteries.is_empty() && self.circuits.is_empty() {
             return;
@@ -1374,7 +1505,55 @@ impl Factory {
                 _ => None,
             }
         });
-        self.retry = dates.min();
+        let full = self.shares.iter().filter_map(|&(_, id)| self.cell(id)?.full_at());
+        self.retry = dates.chain(full).chain(common.exhausted_at(now)).min();
+    }
+}
+
+/// Alimentation commune pendant un examen.
+struct Common {
+    power_free: Option<Power>,
+    energy_left: Option<Energy>,
+    /// Somme des recharges accordées.
+    granted: Power,
+}
+
+impl Common {
+    /// Un cycle commence : sa puissance et toute son énergie sont engagées.
+    fn spend(&mut self, power: Power, energy: Energy) {
+        let (free, left) = (&mut self.power_free, &mut self.energy_left);
+        *free = free.map(|free| free.checked_sub(power).unwrap_or_default());
+        *left = left.map(|left| left.checked_sub(energy).unwrap_or_default());
+    }
+
+    /// Donne à une batterie ce qu'elle peut prendre, dans la limite de ce qui reste. Sa
+    /// part précédente est reprise d'abord.
+    fn feed(&mut self, cell: &mut Cell) {
+        let previous = cell.state.received;
+        let granted = self.granted.checked_sub(previous).unwrap_or_default();
+        let free = self
+            .power_free
+            .map(|free| free.checked_add(previous).unwrap_or(free));
+        let wanted = cell.useful();
+        let mut power = free.map_or(wanted, |free| wanted.min(free));
+        // Le budget doit tenir au moins jusqu'à la nanoseconde suivante.
+        let total = granted.checked_add(power).filter(|total| {
+            self.energy_left
+                .is_none_or(|left| u128::from(total.milliwatts()) <= left.picojoules())
+        });
+        if total.is_none() {
+            power = Power::default();
+        }
+        self.granted = total.unwrap_or(granted);
+        self.power_free = free.map(|free| free.checked_sub(power).unwrap_or_default());
+        cell.state.received = power;
+    }
+
+    /// Dernière date où le budget suffit à toutes les recharges accordées.
+    fn exhausted_at(&self, now: SimTime) -> Option<SimTime> {
+        let left = self.energy_left?.picojoules();
+        let delay = left.checked_div(self.granted.milliwatts().into())?;
+        now.0.checked_add(u64::try_from(delay).ok()?).map(SimTime)
     }
 }
 
