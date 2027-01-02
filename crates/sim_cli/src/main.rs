@@ -201,6 +201,7 @@ impl Texts {
             Event::KeepInputsChanged(id, false) => machine("cli.event.shares", id, ""),
             Event::CyclesChanged(id, Some(cycles)) => machine("cli.event.cycles", id, &cycles.to_string()),
             Event::CyclesChanged(id, None) => machine("cli.event.endless", id, ""),
+            Event::RecipeChanged(id) => machine("cli.event.recipe", id, ""),
             Event::RechargeChanged(id, power) => {
                 let battery = name(&names.batteries, id);
                 let arguments: [(&str, &dyn Display); 3] =

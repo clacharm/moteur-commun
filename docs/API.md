@@ -24,6 +24,12 @@ pub enum Command {
         cycles: Option<u64>,
     },
     SetRecharge(BatteryId, Power),
+    SetRecipe {
+        machine: MachineId,
+        recipe: Recipe,
+        from: InventoryId,
+        to: InventoryId,
+    },
     Maintain(MachineId),
     Transfer(Line, InventoryId),
     TransferAll(Vec<(Line, InventoryId)>),
@@ -46,6 +52,7 @@ pub enum Event {
     PriorityChanged(MachineId, u32),
     KeepInputsChanged(MachineId, bool),
     CyclesChanged(MachineId, Option<u64>),
+    RecipeChanged(MachineId),
     RechargeChanged(BatteryId, Power),
     Transferred(Sequence),
     Refused(Sequence, Refusal),
@@ -93,6 +100,13 @@ pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId
 pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> Result<(), Error>
 pub fn set_priority(&mut self, id: MachineId, priority: u32) -> Result<(), Error>
 pub fn set_keep_inputs(&mut self, id: MachineId, keep: bool) -> Result<(), Error>
+pub fn set_recipe(
+    &mut self,
+    id: MachineId,
+    recipe: Recipe,
+    from: InventoryId,
+    to: InventoryId,
+) -> Result<(), Error>
 pub fn set_maintenance(&mut self, id: MachineId, maintenance: Option<Maintenance>) -> Result<(), Error>
 pub fn wear(&self, id: MachineId) -> Option<Wear>
 pub fn add_battery(&mut self, battery: Battery) -> BatteryId
@@ -289,12 +303,16 @@ pub enum Change {
     Blocked(MachineId, Blocked),
 }
 
+// impl Recipe
+pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
+
 pub struct Factory {
     // private fields
 }
 
 // impl Factory
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
+pub fn set_recipe(&mut self, id: MachineId, recipe: Recipe, from: InventoryId, to: InventoryId) -> bool
 pub fn set_maintenance(&mut self, id: MachineId, maintenance: Option<Maintenance>) -> Option<bool>
 pub fn maintain(&mut self, id: MachineId) -> Option<bool>
 pub fn wear(&self, id: MachineId) -> Option<Wear>

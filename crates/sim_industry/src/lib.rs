@@ -22,7 +22,8 @@ pub const LOCALES: &[&str] = &[
 ];
 
 /// Transformation d'entrées en sorties. Les quantités sont en unités de stock.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Recipe {
     /// Ressources consommées à la fin du cycle, réservées dès son début.
     pub inputs: Vec<(ResourceId, u64)>,
@@ -169,6 +170,15 @@ struct Work {
     outputs: Vec<Line>,
 }
 
+impl Recipe {
+    /// Présente chaque ressource citée, pour la lire ou la renuméroter.
+    pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        for (resource, _) in self.inputs.iter_mut().chain(&mut self.outputs) {
+            visit(resource);
+        }
+    }
+}
+
 impl Work {
     fn new(recipe: Recipe, from: InventoryId, to: InventoryId) -> Self {
         let lines = |place, amounts: &[(ResourceId, u64)]| {
@@ -203,10 +213,7 @@ impl Work {
         for line in self.inputs.iter_mut().chain(&mut self.outputs) {
             visit(&mut line.resource);
         }
-        let recipe = &mut self.recipe;
-        for (resource, _) in recipe.inputs.iter_mut().chain(&mut recipe.outputs) {
-            visit(resource);
-        }
+        self.recipe.visit_resources(visit);
     }
 }
 
@@ -238,6 +245,8 @@ impl Care {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Machine {
     work: Work,
+    /// Remplace `work` à la fin du cycle en cours.
+    next: Option<Work>,
     care: Option<Care>,
     enabled: bool,
     /// Rang de départ, le plus petit d'abord.
@@ -386,6 +395,9 @@ struct MachineImage {
     // Absent des sauvegardes de version 1 à 6.
     #[serde(default)]
     maintenance: Option<CareImage>,
+    // Absent des sauvegardes de version 1 à 7.
+    #[serde(default)]
+    next: Option<WorkImage>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -473,6 +485,7 @@ impl From<Factory> for FactoryImage {
                         maintenance: job.maintenance,
                     }),
                     blocked: machine.blocked,
+                    next: machine.next.map(WorkImage::from),
                     maintenance: machine.care.map(|care| CareImage {
                         limit: care.limit,
                         wear: care.wear,
@@ -526,6 +539,7 @@ impl TryFrom<FactoryImage> for Factory {
             }
             let mut machine = Machine {
                 work: Work::restore(saved.duration, saved.power, saved.inputs, saved.outputs),
+                next: saved.next.map(Work::from),
                 care: saved.maintenance.map(|care| Care {
                     limit: care.limit,
                     wear: care.wear,
@@ -621,6 +635,7 @@ impl Factory {
             id,
             Machine {
                 work: Work::new(recipe, from, to),
+                next: None,
                 care: None,
                 enabled: true,
                 priority: 0,
@@ -632,6 +647,24 @@ impl Factory {
             },
         );
         id
+    }
+
+    /// Change la recette et les lieux d'une machine, pour ses prochains cycles. Le
+    /// cycle en cours se termine comme prévu. Usure, batterie, rang et nombre de
+    /// cycles restent les mêmes. Renvoie `false` si la machine est inconnue.
+    pub fn set_recipe(&mut self, id: MachineId, recipe: Recipe, from: InventoryId, to: InventoryId) -> bool {
+        let Some(machine) = self.machines.get_mut(&id) else {
+            return false;
+        };
+        let work = Work::new(recipe, from, to);
+        if machine.job.is_some_and(|job| !job.maintenance) {
+            machine.next = Some(work);
+        } else {
+            machine.work = work;
+            machine.blocked = None;
+            self.update_waiting(id);
+        }
+        true
     }
 
     /// Fixe l'entretien d'une machine, ou l'usure sans limite avec `None`. Une
@@ -857,6 +890,9 @@ impl Factory {
     pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         for machine in self.machines.values_mut() {
             machine.work.visit_resources(visit);
+            if let Some(next) = &mut machine.next {
+                next.visit_resources(visit);
+            }
             if let Some(care) = &mut machine.care {
                 for work in [Some(&mut care.service), care.repair.as_mut()]
                     .into_iter()
@@ -918,6 +954,9 @@ impl Factory {
             // L'engagement appartient à cette machine et ne se clôt qu'ici.
             let closed = stores.complete(job.reservation);
             debug_assert!(closed.is_ok(), "{closed:?}");
+            if let Some(next) = machine.next.take() {
+                machine.work = next;
+            }
             if machine.is_waiting() {
                 self.waiting.insert((machine.priority, id));
             }

@@ -304,7 +304,7 @@ Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec u
 commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dans les formats précédents.
 
 Le format 5 ajoute la commande de plusieurs transferts. Le format 6 ajoute les batteries.
-Le format 7 ajoute l’usure et l’entretien.
+Le format 7 ajoute l’usure et l’entretien. Le format 8 ajoute le changement de recette.
 
 **Décision du 2 janvier 2027, batteries.** Une batterie alimente une machine ou un groupe, à part de
 l’alimentation commune. Un cycle réserve toute son énergie au départ : il ne s’arrête jamais en route.
@@ -317,6 +317,8 @@ besoin réel. sim_energy reste à extraire à ce moment-là.
 limite, la machine finit son cycle puis attend un entretien demandé par une commande datée. L’entretien est
 une recette ordinaire faite par la machine : il passe par les mêmes contrôles de stock, de place et
 d’énergie. Ni hasard ni usure au temps de marche tant qu’aucune application ne les demande.
+Un robot qui change de travail reste une seule machine : sa recette change par une commande datée, plutôt que
+de partager une usure entre plusieurs machines dont une seule travaille.
 
 **Décision du 1er janvier 2027, journal.** Un enregistreur enveloppe le moteur et n’expose que les demandes
 qu’il sait noter : un changement direct des stocks ne peut pas échapper au journal. Les demandes refusées y

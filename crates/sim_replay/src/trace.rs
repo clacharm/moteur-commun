@@ -79,6 +79,7 @@ fn describe(event: Event) -> (u64, u64, u64) {
         Event::RechargeChanged(id, power) => (15, id.number(), power.milliwatts()),
         Event::MaintenanceStarted(id) => (16, id.number(), 0),
         Event::MaintenanceFinished(id) => (17, id.number(), 0),
+        Event::RecipeChanged(id) => (18, id.number(), 0),
     }
 }
 

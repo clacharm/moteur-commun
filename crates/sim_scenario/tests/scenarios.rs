@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, priority, cycles, keep_inputs, recharge and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -543,4 +543,41 @@ fn a_machine_wears_out_and_is_maintained() {
     let found = errors(&(REFERENCE.to_owned() + WORN.split_once("}\n").unwrap().1));
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].ends_with("commands[0].maintain: expected a machine with a maintenance"));
+}
+
+const CHANGE: &str = r#"
+[[inventories]]
+id = "workshop:store"
+stocks = [
+    { resource = "workshop:wood", capacity = 50, quantity = 10 },
+    { resource = "workshop:product", capacity = 50 },
+]
+
+[[commands]]
+at_seconds = 15
+recipe = { machine = "workshop:saw", recipe = "workshop:make_product", from = "workshop:store", to = "workshop:store" }
+"#;
+
+#[test]
+fn a_machine_changes_its_recipe_and_its_places() {
+    let text = REFERENCE.to_owned() + CHANGE;
+    let mut scenario = load(&text);
+    let saw = scenario.names.machines["workshop:saw"];
+    let store = scenario.names.inventories["workshop:store"];
+    let log = run(&mut scenario.engine, 40);
+    assert!(log.contains(&(15, Event::RecipeChanged(saw))));
+    let product = catalog(CONTENT).resource_id("workshop:product").unwrap();
+    let made = |place| scenario.engine.stores().balance(place, product).unwrap().total;
+    // Le cycle commencé à 10 s va encore au premier lieu.
+    assert_eq!(
+        (made(scenario.names.inventories["workshop:shelf"]), made(store)),
+        (2, 2)
+    );
+    let found = errors(&text.replace("to = \"workshop:store\" }", "to = \"workshop:yard\" }"));
+    assert!(
+        found[0].ends_with(
+            "commands[0].recipe.to: expected an inventory that lists every resource of the recipe"
+        ),
+        "{found:?}"
+    );
 }
