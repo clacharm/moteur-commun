@@ -306,7 +306,14 @@ commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dan
 Le format 5 ajoute la commande de plusieurs transferts. Le format 6 ajoute les batteries.
 Le format 7 ajoute l’usure et l’entretien. Le format 8 ajoute le changement de recette.
 Le format 9 ajoute les arrivages au hasard. Le format 10 ajoute les circuits thermiques et la chaleur des recettes. Le format 11 ajoute les recharges
-prises sur la puissance commune.
+prises sur la puissance commune. Le format 12 ajoute les marchés.
+
+**Décision du 2 janvier 2027, marchés.** L’argent est une ressource, rangée dans un lieu qui sert de caisse :
+il profite des transferts, des sauvegardes et du rejeu existants. Un solde n’est donc jamais négatif ; dettes et
+échéances restent dans l’application. Le prix suit le stock par paliers, et une grosse vente les traverse. Un
+échange peut être partiel et nomme alors son premier obstacle. Le total est arrondi une seule fois, en faveur
+du marché : ni l’aller-retour ni le découpage ne rapportent. Les marchés sont dans sim_engine ; sim_economy
+attend les contrats, les entreprises et les faillites.
 
 **Décision du 2 janvier 2027, batteries.** Une batterie alimente une machine ou un groupe, à part de
 l’alimentation commune. Un cycle réserve toute son énergie au départ : il ne s’arrête jamais en route.

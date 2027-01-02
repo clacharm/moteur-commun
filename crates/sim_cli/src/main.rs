@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use clap::{Arg, ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use simwright::content::{self, Catalog, Diagnostic};
-use simwright::engine::{self, Engine, Event, SimTime};
+use simwright::engine::{self, Engine, Event, Side, SimTime};
 use simwright::industry::{self, Status};
 use simwright::localization::{Translations, requested_language};
 use simwright::persistence::{self, load, save, write_file};
@@ -257,6 +257,25 @@ impl Texts {
             Event::Cooled(id) => circuit("cli.event.cooled", id, 0),
             Event::HeatLoadChanged(id, power) => circuit("cli.event.heat_load", id, watts(power)),
             Event::CoolingChanged(id) => circuit("cli.event.cooling", id, 0),
+            Event::Traded(_, quote) => {
+                let reason = quote.shortfall.map(|cause| self.say(cause.key(), &[]));
+                let key = if reason.is_some() {
+                    "cli.event.partly_traded"
+                } else {
+                    "cli.event.traded"
+                };
+                let arguments: [(&str, &dyn Display); 4] = [
+                    ("date", &date),
+                    ("amount", &quote.amount),
+                    ("total", &quote.total),
+                    ("reason", &reason.unwrap_or_default()),
+                ];
+                self.say(key, &arguments)
+            }
+            Event::PricesChanged(id) => {
+                let market = name(&names.markets, id);
+                self.say("cli.event.prices", &[("date", &date), ("market", &market)])
+            }
             Event::Transferred(_) => self.say("cli.event.transferred", &[("date", &date)]),
             Event::Refused(_, refusal) => {
                 let reason = self.say(refusal.key(), &[]);
@@ -344,6 +363,30 @@ impl Texts {
                 ("evacuated", &watts(state.evacuated)),
             ];
             println!("  {}", self.say("cli.circuit", &arguments));
+        }
+        if !world.names.markets.is_empty() {
+            println!("\n{}", self.say("cli.markets", &[]));
+        }
+        for (key, id) in &world.names.markets {
+            let Some(market) = engine.market(*id) else {
+                continue;
+            };
+            let stock = engine
+                .stores()
+                .balance(market.place, market.resource)
+                .map_or(0, |balance| balance.total);
+            let price = |side| {
+                market
+                    .price(side, stock)
+                    .map_or_else(|| self.say("cli.no_price", &[]), |price| price.to_string())
+            };
+            let arguments: [(&str, &dyn Display); 4] = [
+                ("market", key),
+                ("buys", &price(Side::Sell)),
+                ("sells", &price(Side::Buy)),
+                ("lot", &market.lot),
+            ];
+            println!("  {}", self.say("cli.market", &arguments));
         }
         println!("\n{}", self.say("cli.machines", &[]));
         for (machine, id) in &world.names.machines {

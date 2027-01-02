@@ -9,8 +9,11 @@
 //! assert_eq!(count, 30);
 //! ```
 
+mod market;
 mod source;
 
+use market::Markets;
+pub use market::{Market, MarketId, PriceStep, Prices, Quote, Shortfall, Side, Trade};
 use serde::{Deserialize, Serialize};
 use sim_core::{Key, Phase, Scheduler};
 pub use sim_core::{Random, Sequence, SimDuration, SimTime};
@@ -102,6 +105,15 @@ pub enum Command {
     /// Arrête ou relance une source d'arrivages, sans changer son calendrier ni ses
     /// tirages : ce qui devait arriver pendant l'arrêt est annulé.
     SetSource(SourceId, bool),
+    /// Vend à un marché ou lui achète, au prix de cette date. L'échange peut être partiel.
+    Trade(Trade),
+    /// Remplace les barèmes d'un marché.
+    SetPrices {
+        /// Marché concerné.
+        market: MarketId,
+        /// Nouveaux barèmes.
+        prices: Prices,
+    },
     /// Déplace une quantité libre vers un autre lieu.
     Transfer(Line, InventoryId),
     /// Fait plusieurs transferts dans l'ordre donné, tous ou aucun. Voir
@@ -127,6 +139,8 @@ impl Command {
             | Self::SetRecharge(..)
             | Self::SetRechargePriority { .. }
             | Self::SetPowerLimit { .. }
+            | Self::Trade(_)
+            | Self::SetPrices { .. }
             | Self::SetHeatLoad(..)
             | Self::SetCooling { .. }
             | Self::Maintain(_)
@@ -194,6 +208,10 @@ pub enum Event {
     },
     /// Une source d'arrivages est relancée ou arrêtée.
     SourceChanged(SourceId, bool),
+    /// Réponse à une demande d'échange, même si rien n'a pu être échangé.
+    Traded(Sequence, Quote),
+    /// Les barèmes d'un marché ont changé.
+    PricesChanged(MarketId),
     /// Un transfert demandé a été fait.
     Transferred(Sequence),
     /// Un transfert demandé était impossible à sa date. Rien n'a changé.
@@ -248,6 +266,13 @@ pub enum Error {
     /// Une source a besoin d'un délai et de quantités dans l'ordre, et d'au moins un
     /// lot de poids non nul.
     InvalidSource,
+    /// Le marché demandé est absent.
+    UnknownMarket,
+    /// Les barèmes ne sont pas dans l'ordre, permettent un gain sans risque, ou la
+    /// marchandise est aussi la monnaie.
+    InvalidMarket,
+    /// Le client et le marché ont un lieu en commun.
+    InvalidTrade,
     /// Le lieu n'existe pas ou n'accepte pas une des ressources.
     UnknownStock,
     /// La date dépasse l'horizon.
@@ -274,6 +299,9 @@ impl Error {
             Self::MaintenanceRunning => "engine.error.maintenance_running",
             Self::UnknownSource => "engine.error.unknown_source",
             Self::InvalidSource => "engine.error.invalid_source",
+            Self::UnknownMarket => "engine.error.unknown_market",
+            Self::InvalidMarket => "engine.error.invalid_market",
+            Self::InvalidTrade => "engine.error.invalid_trade",
             Self::UnknownStock => "engine.error.unknown_stock",
             Self::TimeOverflow => "engine.error.time_overflow",
             Self::SequenceExhausted => "engine.error.sequence_exhausted",
@@ -297,6 +325,9 @@ impl std::fmt::Display for Error {
             Self::MaintenanceRunning => "entretien en cours",
             Self::UnknownSource => "source d’arrivages inconnue",
             Self::InvalidSource => "source d’arrivages mal décrite",
+            Self::UnknownMarket => "marché inconnu",
+            Self::InvalidMarket => "marché mal décrit",
+            Self::InvalidTrade => "le client et le marché ont un lieu en commun",
             Self::UnknownStock => "ce lieu n’accepte pas cette ressource",
             Self::TimeOverflow => "horizon temporel dépassé",
             Self::SequenceExhausted => "séquences épuisées",
@@ -349,6 +380,9 @@ struct EngineImage {
     // Absentes des sauvegardes de version 1 à 8.
     #[serde(default)]
     sources: Sources,
+    // Absents des sauvegardes de version 1 à 11.
+    #[serde(default)]
+    markets: Markets,
     stores: Stores,
     factory: Factory,
 }
@@ -397,6 +431,7 @@ impl From<Engine> for EngineImage {
                 })
                 .collect(),
             sources: engine.sources,
+            markets: engine.markets,
             stores: engine.stores,
             factory: engine.factory,
         }
@@ -440,6 +475,7 @@ impl TryFrom<EngineImage> for Engine {
             appointments: image.appointments,
             next_appointment: image.next_appointment,
             sources: image.sources,
+            markets: image.markets,
             stores: image.stores,
             factory: image.factory,
             changed: image.changed,
@@ -468,6 +504,7 @@ pub struct Engine {
     appointments: BTreeSet<AppointmentId>,
     next_appointment: u64,
     sources: Sources,
+    markets: Markets,
     stores: Stores,
     factory: Factory,
     /// Un changement peut permettre à une machine de démarrer.
@@ -489,6 +526,7 @@ impl Engine {
             appointments: BTreeSet::new(),
             next_appointment: 0,
             sources: Sources::default(),
+            markets: Markets::default(),
             stores: Stores::default(),
             factory: Factory::default(),
             changed: false,
@@ -516,6 +554,7 @@ impl Engine {
             appointments,
             next_appointment,
             sources,
+            markets,
             stores,
             factory,
             changed,
@@ -526,6 +565,7 @@ impl Engine {
             && *appointments == other.appointments
             && *next_appointment == other.next_appointment
             && *sources == other.sources
+            && *markets == other.markets
             && *stores == other.stores
             && *factory == other.factory
             && *changed == other.changed
@@ -602,6 +642,10 @@ impl Engine {
             Command::Maintain(id) if self.factory.wear(id).is_none() => {
                 return Err(Error::NoMaintenance);
             }
+            Command::Trade(ref trade) => {
+                self.markets.check(trade)?;
+            }
+            Command::SetPrices { market, ref prices } => self.check_prices(market, prices)?,
             Command::SetSource(id, _) if self.source(id).is_none() => {
                 return Err(Error::UnknownSource);
             }
@@ -676,6 +720,50 @@ impl Engine {
     /// Lit l'état d'une source et la date de son prochain arrivage.
     pub fn source(&self, id: SourceId) -> Option<SourceState> {
         self.sources.state(id)
+    }
+
+    /// Ajoute un marché : une marchandise contre de l'argent, à un prix qui dépend du
+    /// stock. Un client y vend ou y achète avec [`Command::Trade`].
+    ///
+    /// # Errors
+    /// Refuse des barèmes incohérents, ou un lieu qui n'accepte pas la marchandise ou
+    /// l'argent.
+    pub fn add_market(&mut self, market: Market) -> Result<MarketId, Error> {
+        self.markets.add(market, &self.stores)
+    }
+
+    /// Lit la description d'un marché et ses barèmes actuels.
+    pub fn market(&self, id: MarketId) -> Option<&Market> {
+        self.markets.get(id)
+    }
+
+    /// Calcule un échange à l'état présent, sans rien engager. Une demande datée peut
+    /// obtenir un autre résultat, si les stocks ou les prix changent avant elle.
+    ///
+    /// # Errors
+    /// Refuse un marché inconnu, ou un client qui a un lieu en commun avec lui.
+    pub fn quote(&self, trade: &Trade) -> Result<Quote, Error> {
+        self.markets.quote(trade, &self.stores)
+    }
+
+    /// Remplace les barèmes d'un marché. Pendant la simulation, préférer
+    /// [`Command::SetPrices`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse un marché inconnu ou des barèmes incohérents.
+    pub fn set_prices(&mut self, id: MarketId, prices: Prices) -> Result<(), Error> {
+        self.check_prices(id, &prices)?;
+        self.markets.set_prices(id, prices);
+        Ok(())
+    }
+
+    fn check_prices(&self, id: MarketId, prices: &Prices) -> Result<(), Error> {
+        self.market(id).ok_or(Error::UnknownMarket)?;
+        if prices.is_consistent() {
+            Ok(())
+        } else {
+            Err(Error::InvalidMarket)
+        }
     }
 
     /// Lit les stocks.
@@ -974,6 +1062,7 @@ impl Engine {
     fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         self.stores.visit_resources(visit);
         self.sources.visit_resources(visit);
+        self.markets.visit_resources(visit);
         self.factory.visit_resources(visit);
         for action in self.agenda.actions_mut() {
             if let Action::Apply(command) = action {
@@ -995,6 +1084,9 @@ impl Engine {
         if self.sources.next_date().is_some_and(|next| next <= self.now) {
             return Err("an arrival is planned at a closed date");
         }
+        if !self.markets.are_consistent(&self.stores) {
+            return Err("the description of a market is not consistent");
+        }
         let (mut updates, mut meetings) = (BTreeSet::new(), BTreeSet::new());
         for (key, action) in self.agenda.entries() {
             if key.at <= self.now {
@@ -1010,6 +1102,10 @@ impl Engine {
                     | Command::SetRecipe { machine: id, .. }
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
+                Action::Apply(Command::Trade(ref trade)) => self.markets.check(trade).is_ok(),
+                Action::Apply(Command::SetPrices { market, ref prices }) => {
+                    self.check_prices(market, prices).is_ok()
+                }
                 Action::Apply(Command::SetSource(id, _)) => self.source(id).is_some(),
                 Action::Apply(
                     Command::SetRecharge(id, _) | Command::SetRechargePriority { battery: id, .. },
@@ -1237,6 +1333,17 @@ impl Engine {
                 if self.factory.set_cooling(self.now, circuit, cooling) == Some(true) {
                     self.changed = true;
                     emit(self.now, Event::CoolingChanged(circuit));
+                }
+            }
+            Command::Trade(trade) => {
+                if let Some(quote) = self.markets.trade(&trade, &mut self.stores) {
+                    self.changed |= quote.amount > 0;
+                    emit(self.now, Event::Traded(sequence, quote));
+                }
+            }
+            Command::SetPrices { market, prices } => {
+                if self.markets.set_prices(market, prices) {
+                    emit(self.now, Event::PricesChanged(market));
                 }
             }
             Command::Transfer(line, to) => self.transfer(&[(line, to)], sequence, emit),

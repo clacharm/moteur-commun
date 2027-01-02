@@ -521,3 +521,51 @@ power_limit = { power_w = 1_100 }
         assert!(output.lines().any(|found| found == line), "{line}\n{output}");
     }
 }
+
+#[test]
+fn a_market_is_shown() {
+    let folder = Folder::new("market");
+    let text = read(SCENARIO)
+        + r#"
+[[inventories]]
+id = "workshop:dock"
+stocks = [
+    { resource = "workshop:wood", capacity = 20, quantity = 8 },
+    { resource = "workshop:product", capacity = 5000, quantity = 1000 },
+]
+[[inventories]]
+id = "workshop:ship"
+stocks = [
+    { resource = "workshop:wood", capacity = 50, quantity = 30 },
+    { resource = "workshop:product", capacity = 5000 },
+]
+[[markets]]
+id = "workshop:exchange"
+resource = "workshop:wood"
+inventory = "workshop:dock"
+money = "workshop:product"
+till = "workshop:dock"
+buys = [{ price = 20 }]
+[[commands]]
+at_seconds = 1
+sell = { market = "workshop:exchange", quantity = 2, from = "workshop:ship", purse = "workshop:ship" }
+[[commands]]
+at_seconds = 2
+sell = { market = "workshop:exchange", quantity = 20, from = "workshop:ship", purse = "workshop:ship" }
+[[commands]]
+at_seconds = 3
+prices = { market = "workshop:exchange", buys = [{ price = 4 }] }
+"#;
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) =
+        run(&["run", &scenario, "--content", CONTENT, "--until", "4", "--events"]);
+    assert!(success, "{errors}");
+    for line in [
+        "1 s, échange : 2 pour 40",
+        "2 s, échange : 10 pour 200, plus de place",
+        "3 s, workshop:exchange : nouveaux prix",
+        "  workshop:exchange : achète à 4, vend à aucun prix, par lot de 1",
+    ] {
+        assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+    }
+}
