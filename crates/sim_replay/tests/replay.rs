@@ -12,8 +12,8 @@ use sim_engine::{
 use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
 use sim_localization::Translations;
 use sim_persistence::Error as FileError;
-use sim_replay::{Answer, Divergence, Journal, LOCALES, Recorder};
-use sim_resources::{InventoryId, Line, ResourceId};
+use sim_replay::{Answer, Divergence, Journal, LOCALES, Recorder, Request};
+use sim_resources::{InventoryId, Line, Refusal, ResourceId};
 use sim_units::{Energy, Power};
 
 const SECOND: u64 = 1_000_000_000;
@@ -297,6 +297,7 @@ fn a_replay_can_stop_at_any_date() {
                 sim_replay::Request::Cancel(id) => {
                     expected.cancel(*id);
                 }
+                other => panic!("{other:?}"),
             }
         }
         assert!(found.same_world(&expected), "{:?}", engine.now());
@@ -421,10 +422,10 @@ fn damaged_journals_are_refused() {
     assert!(Journal::load(&text, &base()).is_ok());
     assert_eq!(
         Journal::load(
-            &text.replacen("schema_version = 2", "schema_version = 3", 1),
+            &text.replacen("schema_version = 3", "schema_version = 4", 1),
             &base()
         ),
-        Err(FileError::Version(3))
+        Err(FileError::Version(4))
     );
     let resource = text.find("[[resources]]").unwrap();
     let entries = text.find("[[entries]]").unwrap();
@@ -547,4 +548,259 @@ fn a_shorter_game_is_compared_on_the_common_part() {
         long.recorder.journal().first_difference(other.journal()),
         Ok(Some(SimTime(0)))
     );
+}
+
+fn care(world: &World) -> Maintenance {
+    Maintenance {
+        limit: std::num::NonZeroU64::new(2).unwrap(),
+        wear: 1,
+        recipe: world.recipes[0].clone(),
+        repair: Some(world.recipes[1].clone()),
+        from: world.dock,
+        to: world.dock,
+    }
+}
+
+/// Une machine achetée en cours de partie, avec son lieu, sa batterie et son entretien.
+#[test]
+fn a_machine_bought_during_the_game_is_replayed() {
+    let mut world = world();
+    let mut log = Log::new();
+    run(&mut world.recorder, 30, &mut log);
+    let maintenance = care(&world);
+    let recorder = &mut world.recorder;
+    let yard = recorder.add_inventory().unwrap();
+    recorder.open(yard, world.ore, u64::MAX, 40).unwrap();
+    recorder.open(yard, world.plate, 50, 0).unwrap();
+    recorder.set_unit_space(yard, world.plate, 2).unwrap();
+    recorder.limit_space(yard, 90).unwrap();
+    let robot = recorder.add_machine(world.recipes[0].clone(), yard, yard);
+    let battery = recorder.add_battery(Battery {
+        capacity: Energy::from_joules(50_000),
+        charge: Energy::from_joules(20_000),
+        recharge: Power::from_milliwatts(400_000),
+    });
+    recorder.set_battery(robot, Some(battery)).unwrap();
+    recorder.set_maintenance(robot, Some(maintenance)).unwrap();
+    recorder.set_priority(robot, 2).unwrap();
+    recorder.set_keep_inputs(robot, true).unwrap();
+    recorder.set_cycles(robot, Some(0)).unwrap();
+    // À vendre : elle attend, puis l'achat la met au travail.
+    run(recorder, 60, &mut log);
+    let started = (seconds(61), Event::Started(robot));
+    assert!(!log.iter().any(|(_, event)| *event == started.1));
+    recorder
+        .submit(
+            seconds(61),
+            Command::SetCycles {
+                machine: robot,
+                cycles: None,
+            },
+        )
+        .unwrap();
+    run(recorder, 200, &mut log);
+    assert!(log.contains(&started));
+    assert!(log.iter().any(|(_, event)| *event == Event::Finished(robot)));
+
+    for journal in [recorder.journal(), &reload(recorder.journal())] {
+        let (engine, events) = replayed(journal);
+        assert_eq!(events, log);
+        assert_eq!(engine, *recorder.engine());
+    }
+}
+
+/// Une avance nulle fait démarrer une machine : sa place entre deux ajouts compte.
+#[test]
+fn the_order_of_additions_and_still_advances_is_kept() {
+    for date in [0, 30] {
+        let mut world = world();
+        let mut log = Log::new();
+        if date > 0 {
+            run(&mut world.recorder, date, &mut log);
+        }
+        let recorder = &mut world.recorder;
+        let yard = recorder.add_inventory().unwrap();
+        recorder.open(yard, world.plate, 9, 0).unwrap();
+        recorder.open(yard, world.ore, 9, 2).unwrap();
+        let recipe = Recipe {
+            power: Power::default(),
+            ..world.recipes[0].clone()
+        };
+        let first = recorder.add_machine(recipe.clone(), yard, yard);
+        run(recorder, date, &mut log);
+        // Plus prioritaire, mais arrivée après le départ de la première.
+        let second = recorder.add_machine(recipe, yard, yard);
+        recorder.set_priority(second, 0).unwrap();
+        recorder.set_priority(first, 5).unwrap();
+        // Rien n'a encore démarré : le rejeu ne doit pas aller plus loin.
+        let (engine, events) = replayed(&reload(recorder.journal()));
+        assert_eq!((&engine, &events), (recorder.engine(), &log));
+
+        run(recorder, date, &mut log);
+        run(recorder, date, &mut log);
+        assert!(log.contains(&(seconds(date), Event::Started(first))));
+        assert!(
+            log.iter()
+                .any(|(_, event)| matches!(event, Event::Blocked(id, _) if *id == second))
+        );
+        let advances = |journal: &Journal| {
+            let entries = journal.entries().iter();
+            entries.filter(|entry| entry.request == Request::Advance).count()
+        };
+        // La troisième avance n'a rien pu changer.
+        assert_eq!(advances(recorder.journal()), 2);
+        run(recorder, date + 20, &mut log);
+        let (engine, events) = replayed(&reload(recorder.journal()));
+        assert_eq!((&engine, &events), (recorder.engine(), &log));
+    }
+}
+
+/// Ajouts tirés au hasard au milieu d'une partie, avec sauvegarde et reprise.
+#[test]
+fn random_additions_are_replayed() {
+    for seed in 1..=20 {
+        let mut world = world();
+        let maintenance = care(&world);
+        let (ore, plate, dock, recipes) = (world.ore, world.plate, world.dock, world.recipes.clone());
+        let mut random = Random::named(seed, "additions");
+        let (mut places, mut machines) = (vec![dock], world.machines.to_vec());
+        let mut batteries = vec![world.battery];
+        let log = play(&mut world, seed, |recorder| {
+            for _ in 0..random.between(0, 2) {
+                let mut pick = |length: usize| random.between(0, length as u64 - 1) as usize;
+                let (place, machine) = (places[pick(places.len())], machines[pick(machines.len())]);
+                let battery = batteries[pick(batteries.len())];
+                let value = pick(30) as u64;
+                match pick(11) {
+                    0 => places.push(recorder.add_inventory().unwrap()),
+                    1 | 2 => drop(recorder.open(place, [ore, plate][pick(2)], 20, value)),
+                    3 => drop(recorder.limit_space(place, 200 + value)),
+                    4 => drop(recorder.set_unit_space(place, plate, value % 4)),
+                    5 => machines.push(recorder.add_machine(recipes[pick(2)].clone(), place, dock)),
+                    6 => batteries.push(recorder.add_battery(Battery {
+                        capacity: Energy::from_joules(30_000),
+                        charge: Energy::from_joules(value * 1_000),
+                        recharge: Power::from_milliwatts(value * 10_000),
+                    })),
+                    7 => recorder
+                        .set_battery(machine, value.is_multiple_of(2).then_some(battery))
+                        .unwrap(),
+                    8 => {
+                        // Refusé pendant un entretien.
+                        let care = (!value.is_multiple_of(3)).then(|| maintenance.clone());
+                        let _ = recorder.set_maintenance(machine, care);
+                    }
+                    9 => recorder
+                        .set_cycles(machine, value.is_multiple_of(2).then_some(value))
+                        .unwrap(),
+                    _ => {
+                        recorder.set_priority(machine, value as u32 % 3).unwrap();
+                        recorder
+                            .set_keep_inputs(machine, value.is_multiple_of(2))
+                            .unwrap();
+                    }
+                }
+            }
+            if random.between(0, 19) == 0 {
+                let (engine, journal) = recorder.clone().into_parts();
+                let text = sim_persistence::save(&engine, &base(), "").unwrap();
+                let engine = sim_persistence::load(&text, &base()).unwrap().engine;
+                *recorder = Recorder::continue_from(engine, reload(&journal)).unwrap();
+            }
+        });
+        assert!(places.len() > 1 && machines.len() > 2 && batteries.len() > 1);
+        let (engine, events) = replayed(&reload(world.recorder.journal()));
+        assert_eq!(events, log, "seed {seed}");
+        assert_eq!(engine, *world.recorder.engine(), "seed {seed}");
+    }
+}
+
+/// Les refus sont notés, et leurs ressources suivent un catalogue qui grandit.
+#[test]
+fn refused_additions_are_noted_and_follow_the_catalogue() {
+    let mut world = world();
+    let before = world.recorder.engine().stores().clone();
+    let refusal = Refusal::AlreadyStored(world.dock, world.ore);
+    assert_eq!(world.recorder.open(world.dock, world.ore, 5, 0), Err(refusal));
+    assert!(matches!(
+        world.recorder.limit_space(world.dock, 1),
+        Err(Refusal::NotEnoughSpace { .. })
+    ));
+    assert_eq!(world.recorder.engine().stores(), &before);
+    // Une machine et une batterie d'une autre partie, inconnues ici.
+    let mut other = Engine::new(SimDuration::from_secs(1).unwrap());
+    let unknown = [(); 3].map(|()| other.add_machine(world.recipes[0].clone(), world.dock, world.dock))[2];
+    let empty = Battery {
+        capacity: Energy::default(),
+        charge: Energy::default(),
+        recharge: Power::default(),
+    };
+    let absent = [(); 2].map(|()| other.add_battery(empty))[1];
+    let recorder = &mut world.recorder;
+    assert_eq!(
+        recorder.set_battery(world.machines[0], Some(absent)),
+        Err(Error::UnknownBattery)
+    );
+    for refused in [
+        recorder.set_battery(unknown, None),
+        recorder.set_maintenance(unknown, None),
+        recorder.set_cycles(unknown, None),
+        recorder.set_priority(unknown, 1),
+        recorder.set_keep_inputs(unknown, true),
+    ] {
+        assert_eq!(refused, Err(Error::UnknownMachine));
+    }
+    assert_eq!(recorder.journal().entries().len(), 8);
+    let maintenance = care(&world);
+    world
+        .recorder
+        .set_maintenance(world.machines[1], Some(maintenance))
+        .unwrap();
+    run(&mut world.recorder, 50, &mut Log::new());
+
+    let larger = catalog("schema_version = 1\n[[resources]]\nid = \"space:ice\"\nunit = \"piece\"");
+    let text = world.recorder.journal().save(&base()).unwrap();
+    let journal = Journal::load(&text, &larger).unwrap();
+    let ore = larger.resource_id("space:ore").unwrap();
+    assert_ne!(ore, world.ore);
+    assert_eq!(
+        journal.entries()[0].answer,
+        Answer::StockRefused(Refusal::AlreadyStored(world.dock, ore))
+    );
+    assert!(journal.replay(|_, _| {}).is_ok());
+}
+
+/// Une avance nulle n'est pas une décision de la partie.
+#[test]
+fn a_still_advance_is_not_a_difference() {
+    let (mut left, mut right) = (world(), world());
+    run(&mut left.recorder, 0, &mut Log::new());
+    for world in [&mut left, &mut right] {
+        run(&mut world.recorder, 20, &mut Log::new());
+    }
+    let (left, right) = (left.recorder.journal(), right.recorder.journal());
+    assert_ne!(left.entries(), right.entries());
+    assert_eq!(left.first_difference(right), Ok(None));
+}
+
+/// La version 2 ne notait pas les avances nulles.
+#[test]
+fn journals_of_the_previous_format_still_load() {
+    for last in [0, 20] {
+        let mut world = world();
+        world.recorder.schedule(seconds(9)).unwrap();
+        run(&mut world.recorder, last, &mut Log::new());
+        let text = world.recorder.journal().save(&base()).unwrap();
+        let mut old = text.replacen("schema_version = 3", "schema_version = 2", 1);
+        if let Some(from) = old
+            .rfind("[[entries]]")
+            .filter(|from| old[*from..].contains("\"Advance\""))
+        {
+            let to = old.find("[trace]").unwrap();
+            old.replace_range(from..to, "");
+        }
+        assert!(!old.contains("\"Advance\""));
+        let journal = Journal::load(&old, &base()).unwrap();
+        assert_eq!(journal.replay(|_, _| {}).unwrap(), *world.recorder.engine());
+    }
 }

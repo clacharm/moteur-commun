@@ -15,14 +15,17 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sim_content::Catalog;
 use sim_engine::{AppointmentId, Command, Engine, Error, Event, Sequence, SimTime};
+use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
 use sim_persistence::Error as FileError;
-use sim_resources::ResourceId;
+use sim_resources::{InventoryId, Refusal, ResourceId};
 use trace::Trace;
 
 /// Version du format des journaux. Le départ suit le format des sauvegardes.
 ///
+/// - 3 : lieux, machines et batteries ajoutés en cours de partie, et avances sans
+///   changement de date. La version 2 se lit encore.
 /// - 2 : empreintes des événements. La version 1, jamais publiée, est refusée.
-pub const SCHEMA_VERSION: u64 = 2;
+pub const SCHEMA_VERSION: u64 = 3;
 
 /// Textes de ce module, un fichier par langue, pour `sim_localization`.
 pub const LOCALES: &[&str] = &[
@@ -30,7 +33,8 @@ pub const LOCALES: &[&str] = &[
     include_str!("../locales/fr.toml"),
 ];
 
-/// Demande faite au moteur entre deux avances.
+/// Demande faite au moteur entre deux avances. Les trois premières ont un effet à une
+/// date future ; les autres, sauf [`Request::Advance`], changent le monde aussitôt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
     /// Voir [`Engine::submit`].
@@ -44,6 +48,107 @@ pub enum Request {
     Schedule(SimTime),
     /// Voir [`Engine::cancel`].
     Cancel(AppointmentId),
+    /// Avance restée à la même date, notée seulement quand elle a pu faire démarrer
+    /// une machine : son ordre parmi les autres demandes compte alors.
+    Advance,
+    /// Voir [`Recorder::add_inventory`].
+    AddInventory,
+    /// Voir [`Recorder::open`].
+    Open {
+        /// Lieu concerné.
+        inventory: InventoryId,
+        /// Ressource acceptée.
+        resource: ResourceId,
+        /// Capacité pour cette ressource.
+        capacity: u64,
+        /// Stock de départ.
+        initial: u64,
+    },
+    /// Voir [`Recorder::limit_space`].
+    LimitSpace {
+        /// Lieu concerné.
+        inventory: InventoryId,
+        /// Place commune.
+        capacity: u64,
+    },
+    /// Voir [`Recorder::set_unit_space`].
+    SetUnitSpace {
+        /// Lieu concerné.
+        inventory: InventoryId,
+        /// Ressource concernée.
+        resource: ResourceId,
+        /// Place prise par une unité.
+        size: u64,
+    },
+    /// Voir [`Recorder::add_machine`].
+    AddMachine {
+        /// Recette de la machine.
+        recipe: Recipe,
+        /// Lieu où prendre les entrées.
+        from: InventoryId,
+        /// Lieu où ranger les sorties.
+        to: InventoryId,
+    },
+    /// Voir [`Recorder::add_battery`].
+    AddBattery(Battery),
+    /// Voir [`Recorder::set_battery`].
+    SetBattery {
+        /// Machine concernée.
+        machine: MachineId,
+        /// Batterie, ou `None` : l'alimentation commune.
+        battery: Option<BatteryId>,
+    },
+    /// Voir [`Recorder::set_maintenance`].
+    SetMaintenance {
+        /// Machine concernée.
+        machine: MachineId,
+        /// Entretien, ou `None` : pas d'usure.
+        maintenance: Option<Maintenance>,
+    },
+    /// Voir [`Recorder::set_cycles`].
+    SetCycles {
+        /// Machine concernée.
+        machine: MachineId,
+        /// Nombre de cycles, ou `None` : sans fin.
+        cycles: Option<u64>,
+    },
+    /// Voir [`Recorder::set_priority`].
+    SetPriority(MachineId, u32),
+    /// Voir [`Recorder::set_keep_inputs`].
+    SetKeepInputs(MachineId, bool),
+}
+
+impl Request {
+    /// Change le monde à la date courante, sans attendre une avance.
+    fn is_immediate(&self) -> bool {
+        !matches!(
+            self,
+            Self::Submit { .. } | Self::Schedule(_) | Self::Cancel(_) | Self::Advance
+        )
+    }
+
+    fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        match self {
+            Self::Submit { command, .. } => command.visit_resources(visit),
+            Self::Open { resource, .. } | Self::SetUnitSpace { resource, .. } => visit(resource),
+            Self::AddMachine { recipe, .. } => recipe.visit_resources(visit),
+            Self::SetMaintenance { maintenance, .. } => {
+                if let Some(maintenance) = maintenance {
+                    maintenance.visit_resources(visit);
+                }
+            }
+            Self::Schedule(_)
+            | Self::Cancel(_)
+            | Self::Advance
+            | Self::AddInventory
+            | Self::LimitSpace { .. }
+            | Self::AddBattery(_)
+            | Self::SetBattery { .. }
+            | Self::SetCycles { .. }
+            | Self::SetPriority(..)
+            | Self::SetKeepInputs(..) => {}
+        }
+    }
 }
 
 /// Réponse immédiate du moteur. Un transfert accepté ici peut encore être refusé à
@@ -58,6 +163,16 @@ pub enum Answer {
     Cancelled(bool),
     /// Demande refusée. Rien n'a changé.
     Refused(Error),
+    /// Demande faite, sans autre résultat.
+    Done,
+    /// Lieu créé.
+    InventoryAdded(InventoryId),
+    /// Machine ajoutée.
+    MachineAdded(MachineId),
+    /// Batterie ajoutée.
+    BatteryAdded(BatteryId),
+    /// Demande refusée par les stocks. Rien n'a changé.
+    StockRefused(Refusal),
 }
 
 /// Ligne du journal.
@@ -200,6 +315,9 @@ impl Journal {
                 advance(&mut engine, entry.received, &mut trace, &mut emit);
                 self.compare(&trace)?;
             }
+            if entry.request == Request::Advance {
+                advance(&mut engine, entry.received, &mut trace, &mut emit);
+            }
             let found = answer(&mut engine, &entry.request);
             if found != entry.answer {
                 return Err(Divergence::Answer {
@@ -210,15 +328,15 @@ impl Journal {
                 });
             }
         }
-        // Même sans changer de date, une avance fait démarrer les machines prêtes.
-        if let Some(target) = self.until.map(|until| until.min(date))
-            && target >= engine.now()
-        {
+        // À la même date, seule une avance notée fait démarrer les machines : une demande
+        // reçue après la dernière avance n'a encore rien déclenché.
+        let target = date.min(self.date());
+        if target > engine.now() {
             advance(&mut engine, target, &mut trace, &mut emit);
-            self.compare(&trace)?;
-            if target == self.date() && trace != self.trace {
-                return Err(self.separation(trace.marks().len().min(self.trace.marks().len())));
-            }
+        }
+        self.compare(&trace)?;
+        if date >= self.date() && trace != self.trace {
+            return Err(self.separation(trace.marks().len().min(self.trace.marks().len())));
         }
         Ok(engine)
     }
@@ -263,7 +381,13 @@ impl Journal {
         };
         let end = self.date().min(other.date());
         let event = separation(&events(self)?, &events(other)?, |(at, _)| *at);
-        let entry = separation(&self.entries, &other.entries, |entry| entry.received);
+        // Une avance n'est pas une décision : ses effets se voient dans les événements.
+        let requests = |journal: &Self| {
+            let mut entries = journal.entries.clone();
+            entries.retain(|entry| entry.request != Request::Advance);
+            entries
+        };
+        let entry = separation(&requests(self), &requests(other), |entry| entry.received);
         Ok([event, entry].into_iter().flatten().filter(|at| *at <= end).min())
     }
 
@@ -304,7 +428,7 @@ impl Journal {
     pub fn load(text: &str, catalog: &Catalog) -> Result<Self, FileError> {
         let invalid = |error: toml::de::Error| FileError::Invalid(error.to_string());
         let Header { schema_version } = toml::from_str(text).map_err(invalid)?;
-        if schema_version != SCHEMA_VERSION {
+        if !(2..=SCHEMA_VERSION).contains(&schema_version) {
             return Err(FileError::Version(schema_version));
         }
         let document: Document = toml::from_str(text).map_err(invalid)?;
@@ -330,8 +454,18 @@ impl Journal {
         if !complete {
             return refuse("a resource is missing from the list");
         }
+        let start = sim_persistence::load(&document.start, catalog)?.engine;
+        // La version 2 ne notait pas une première avance restée à la date du départ.
+        // Aucune de ses demandes n'agissait aussitôt : leur ordre ne compte pas.
+        if schema_version == 2 && document.until == Some(start.now()) {
+            entries.push(Entry {
+                received: start.now(),
+                request: Request::Advance,
+                answer: Answer::Done,
+            });
+        }
         let journal = Self {
-            start: sim_persistence::load(&document.start, catalog)?.engine,
+            start,
             entries,
             until: document.until,
             trace: document.trace,
@@ -353,8 +487,9 @@ impl Journal {
 /// rejeu les redonne. Le journal en garde seulement une courte empreinte, à
 /// intervalles réguliers.
 ///
-/// Préparer le monde avant : stocks, machines et systèmes ne se modifient plus
-/// directement ensuite, seulement par des commandes datées.
+/// Un lieu, une machine ou une batterie s'ajoutent aussi en cours de partie. Préparer
+/// avant les systèmes périodiques, les sources d'arrivages et l'alimentation commune.
+/// Le reste change par des commandes datées.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorder {
     engine: Engine,
@@ -428,6 +563,147 @@ impl Recorder {
         cancelled
     }
 
+    /// Crée un lieu vide. Voir [`Stores::add_inventory`](sim_resources::Stores::add_inventory).
+    ///
+    /// # Errors
+    /// Refuse quand tous les identifiants sont utilisés. Le refus est noté aussi.
+    pub fn add_inventory(&mut self) -> Result<InventoryId, Refusal> {
+        let answer = self.engine.stores_mut().add_inventory();
+        self.note(
+            Request::AddInventory,
+            answer.map_or_else(Answer::StockRefused, Answer::InventoryAdded),
+        );
+        answer
+    }
+
+    /// Accepte une ressource dans un lieu, avec une capacité et un stock de départ.
+    /// Voir [`Stores::open`](sim_resources::Stores::open).
+    ///
+    /// # Errors
+    /// Comme cette fonction. Le refus est noté aussi.
+    pub fn open(
+        &mut self,
+        inventory: InventoryId,
+        resource: ResourceId,
+        capacity: u64,
+        initial: u64,
+    ) -> Result<(), Refusal> {
+        self.change_stores(Request::Open {
+            inventory,
+            resource,
+            capacity,
+            initial,
+        })
+    }
+
+    /// Donne une place commune à un lieu, ou la change. Voir
+    /// [`Stores::limit_space`](sim_resources::Stores::limit_space).
+    ///
+    /// # Errors
+    /// Comme cette fonction. Le refus est noté aussi.
+    pub fn limit_space(&mut self, inventory: InventoryId, capacity: u64) -> Result<(), Refusal> {
+        self.change_stores(Request::LimitSpace { inventory, capacity })
+    }
+
+    /// Fixe la place prise par une unité. Voir
+    /// [`Stores::set_unit_space`](sim_resources::Stores::set_unit_space).
+    ///
+    /// # Errors
+    /// Comme cette fonction. Le refus est noté aussi.
+    pub fn set_unit_space(
+        &mut self,
+        inventory: InventoryId,
+        resource: ResourceId,
+        size: u64,
+    ) -> Result<(), Refusal> {
+        self.change_stores(Request::SetUnitSpace {
+            inventory,
+            resource,
+            size,
+        })
+    }
+
+    /// Ajoute une machine en service. Elle démarre à la prochaine avance, à la date
+    /// courante : la régler avant. Voir [`Engine::add_machine`].
+    pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId {
+        let id = self.engine.add_machine(recipe.clone(), from, to);
+        self.note(Request::AddMachine { recipe, from, to }, Answer::MachineAdded(id));
+        id
+    }
+
+    /// Ajoute une batterie. Voir [`Engine::add_battery`].
+    pub fn add_battery(&mut self, battery: Battery) -> BatteryId {
+        let id = self.engine.add_battery(battery);
+        self.note(Request::AddBattery(battery), Answer::BatteryAdded(id));
+        id
+    }
+
+    /// Choisit la batterie d'une machine. Voir [`Engine::set_battery`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_battery`]. Le refus est noté aussi.
+    pub fn set_battery(&mut self, machine: MachineId, battery: Option<BatteryId>) -> Result<(), Error> {
+        self.change(Request::SetBattery { machine, battery })
+    }
+
+    /// Fixe l'entretien d'une machine. Voir [`Engine::set_maintenance`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_maintenance`]. Le refus est noté aussi.
+    pub fn set_maintenance(
+        &mut self,
+        machine: MachineId,
+        maintenance: Option<Maintenance>,
+    ) -> Result<(), Error> {
+        self.change(Request::SetMaintenance { machine, maintenance })
+    }
+
+    /// Fixe aussitôt le nombre de cycles encore à commencer. Zéro : une machine neuve
+    /// attend, à l'arrêt. Voir [`Engine::set_cycles`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_cycles`]. Le refus est noté aussi.
+    pub fn set_cycles(&mut self, machine: MachineId, cycles: Option<u64>) -> Result<(), Error> {
+        self.change(Request::SetCycles { machine, cycles })
+    }
+
+    /// Fixe aussitôt le rang de départ d'une machine. Voir [`Engine::set_priority`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_priority`]. Le refus est noté aussi.
+    pub fn set_priority(&mut self, machine: MachineId, priority: u32) -> Result<(), Error> {
+        self.change(Request::SetPriority(machine, priority))
+    }
+
+    /// Choisit aussitôt si une machine bloquée garde ses entrées. Voir
+    /// [`Engine::set_keep_inputs`].
+    ///
+    /// # Errors
+    /// Comme [`Engine::set_keep_inputs`]. Le refus est noté aussi.
+    pub fn set_keep_inputs(&mut self, machine: MachineId, keep: bool) -> Result<(), Error> {
+        self.change(Request::SetKeepInputs(machine, keep))
+    }
+
+    /// Demande sans autre résultat qu'un refus du moteur.
+    fn change(&mut self, request: Request) -> Result<(), Error> {
+        let answer = answer(&mut self.engine, &request);
+        self.note(request, answer);
+        match answer {
+            Answer::Refused(error) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Demande sans autre résultat qu'un refus des stocks.
+    fn change_stores(&mut self, request: Request) -> Result<(), Refusal> {
+        let answer = answer(&mut self.engine, &request);
+        self.note(request, answer);
+        match answer {
+            Answer::StockRefused(refusal) => Err(refusal),
+            _ => Ok(()),
+        }
+    }
+
     fn note(&mut self, request: Request, answer: Answer) {
         self.journal.entries.push(Entry {
             received: self.engine.now(),
@@ -466,8 +742,9 @@ impl Recorder {
     /// # Errors
     /// Comme [`Engine::drive`].
     pub fn drive(&mut self, elapsed: Duration, emit: impl FnMut(SimTime, Event)) -> Result<(), Error> {
+        let from = self.engine.now();
         self.engine.drive(elapsed, self.journal.trace.watch(emit))?;
-        self.advanced();
+        self.advanced(from);
         Ok(())
     }
 
@@ -476,16 +753,34 @@ impl Recorder {
     /// # Errors
     /// Comme [`Engine::run_until`].
     pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error> {
+        let from = self.engine.now();
         self.engine.run_until(target, self.journal.trace.watch(emit))?;
-        self.advanced();
+        self.advanced(from);
         Ok(())
     }
 
     /// En pause, ces avances n'ont rien fait.
-    fn advanced(&mut self) {
-        if !self.engine.is_paused() {
-            self.journal.until = Some(self.engine.now());
+    fn advanced(&mut self, from: SimTime) {
+        if self.engine.is_paused() {
+            return;
         }
+        let now = self.engine.now();
+        if now == from && self.may_start_machines() {
+            self.note(Request::Advance, Answer::Done);
+        }
+        self.journal.until = Some(now);
+    }
+
+    /// Depuis la dernière avance, le monde a pu changer à la date courante.
+    fn may_start_machines(&self) -> bool {
+        let now = self.engine.now();
+        let mut recent = self
+            .journal
+            .entries
+            .iter()
+            .rev()
+            .take_while(|entry| entry.received == now && entry.request != Request::Advance);
+        self.journal.until.is_none() || recent.any(|entry| entry.request.is_immediate())
     }
 }
 
@@ -498,7 +793,54 @@ fn answer(engine: &mut Engine, request: &Request) -> Answer {
             .schedule(*at)
             .map_or_else(Answer::Refused, Answer::Scheduled),
         Request::Cancel(id) => Answer::Cancelled(engine.cancel(*id)),
+        // Le rejeu avance lui-même, car il transmet les événements.
+        Request::Advance => Answer::Done,
+        Request::AddInventory => engine
+            .stores_mut()
+            .add_inventory()
+            .map_or_else(Answer::StockRefused, Answer::InventoryAdded),
+        Request::Open {
+            inventory,
+            resource,
+            capacity,
+            initial,
+        } => done(
+            engine
+                .stores_mut()
+                .open(*inventory, *resource, *capacity, *initial),
+            Answer::StockRefused,
+        ),
+        Request::LimitSpace { inventory, capacity } => done(
+            engine.stores_mut().limit_space(*inventory, *capacity),
+            Answer::StockRefused,
+        ),
+        Request::SetUnitSpace {
+            inventory,
+            resource,
+            size,
+        } => done(
+            engine.stores_mut().set_unit_space(*inventory, *resource, *size),
+            Answer::StockRefused,
+        ),
+        Request::AddMachine { recipe, from, to } => {
+            Answer::MachineAdded(engine.add_machine(recipe.clone(), *from, *to))
+        }
+        Request::AddBattery(battery) => Answer::BatteryAdded(engine.add_battery(*battery)),
+        Request::SetBattery { machine, battery } => {
+            done(engine.set_battery(*machine, *battery), Answer::Refused)
+        }
+        Request::SetMaintenance { machine, maintenance } => done(
+            engine.set_maintenance(*machine, maintenance.clone()),
+            Answer::Refused,
+        ),
+        Request::SetCycles { machine, cycles } => done(engine.set_cycles(*machine, *cycles), Answer::Refused),
+        Request::SetPriority(id, priority) => done(engine.set_priority(*id, *priority), Answer::Refused),
+        Request::SetKeepInputs(id, keep) => done(engine.set_keep_inputs(*id, *keep), Answer::Refused),
     }
+}
+
+fn done<E>(result: Result<(), E>, refused: impl FnOnce(E) -> Answer) -> Answer {
+    result.map_or_else(refused, |()| Answer::Done)
 }
 
 /// La cible ne précède jamais l'horloge : les dates d'un journal sont croissantes.
@@ -519,8 +861,9 @@ fn separation<T: PartialEq>(left: &[T], right: &[T], date: impl Fn(&T) -> SimTim
 
 fn visit_resources(entries: &mut [Entry], visit: &mut dyn FnMut(&mut ResourceId)) {
     for entry in entries {
-        if let Request::Submit { command, .. } = &mut entry.request {
-            command.visit_resources(visit);
+        entry.request.visit_resources(visit);
+        if let Answer::StockRefused(refusal) = &mut entry.answer {
+            refusal.visit_resources(visit);
         }
     }
 }
