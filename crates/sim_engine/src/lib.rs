@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use sim_core::{Key, Phase, Scheduler};
 pub use sim_core::{Sequence, SimDuration, SimTime};
-use sim_industry::{Blocked, Change, Factory, MachineId, Recipe, Status};
+use sim_industry::{Battery, BatteryId, BatteryState, Blocked, Change, Factory, MachineId, Recipe, Status};
 use sim_resources::{InventoryId, Line, Refusal, ResourceId, Stores};
 use sim_units::{Energy, Power};
 use std::{
@@ -55,6 +55,8 @@ pub enum Command {
         /// Nombre de cycles, ou `None` : sans fin.
         cycles: Option<u64>,
     },
+    /// Fixe la puissance de recharge d'une batterie. Nulle : la batterie est débranchée.
+    SetRecharge(BatteryId, Power),
     /// Déplace une quantité libre vers un autre lieu.
     Transfer(Line, InventoryId),
     /// Fait plusieurs transferts dans l'ordre donné, tous ou aucun. Voir
@@ -76,6 +78,7 @@ impl Command {
             | Self::SetMachine(..)
             | Self::SetPriority(..)
             | Self::SetKeepInputs(..)
+            | Self::SetRecharge(..)
             | Self::SetCycles { .. } => {}
         }
     }
@@ -106,6 +109,8 @@ pub enum Event {
     KeepInputsChanged(MachineId, bool),
     /// Le nombre de cycles encore à commencer a été fixé.
     CyclesChanged(MachineId, Option<u64>),
+    /// La puissance de recharge d'une batterie a changé.
+    RechargeChanged(BatteryId, Power),
     /// Un transfert demandé a été fait.
     Transferred(Sequence),
     /// Un transfert demandé était impossible à sa date. Rien n'a changé.
@@ -131,6 +136,8 @@ pub enum Error {
     UnknownSystem,
     /// La machine demandée est absente.
     UnknownMachine,
+    /// La batterie demandée est absente.
+    UnknownBattery,
     /// La date dépasse l'horizon.
     TimeOverflow,
     /// Tous les numéros de l'agenda sont utilisés.
@@ -148,6 +155,7 @@ impl Error {
             Self::DuplicateSystem => "engine.error.duplicate_system",
             Self::UnknownSystem => "engine.error.unknown_system",
             Self::UnknownMachine => "engine.error.unknown_machine",
+            Self::UnknownBattery => "engine.error.unknown_battery",
             Self::TimeOverflow => "engine.error.time_overflow",
             Self::SequenceExhausted => "engine.error.sequence_exhausted",
             Self::Running => "engine.error.running",
@@ -163,6 +171,7 @@ impl std::fmt::Display for Error {
             Self::DuplicateSystem => "système déjà enregistré",
             Self::UnknownSystem => "système inconnu",
             Self::UnknownMachine => "machine inconnue",
+            Self::UnknownBattery => "batterie inconnue",
             Self::TimeOverflow => "horizon temporel dépassé",
             Self::SequenceExhausted => "séquences épuisées",
             Self::Running => "mettre en pause avant le pas manuel",
@@ -453,6 +462,9 @@ impl Engine {
             {
                 return Err(Error::UnknownMachine);
             }
+            Command::SetRecharge(id, _) if self.battery(id).is_none() => {
+                return Err(Error::UnknownBattery);
+            }
             _ => {}
         }
         self.agenda
@@ -552,6 +564,51 @@ impl Engine {
         Ok(())
     }
 
+    /// Ajoute une batterie, pour une machine ou un groupe. Voir [`Engine::set_battery`].
+    pub fn add_battery(&mut self, battery: Battery) -> BatteryId {
+        self.factory.add_battery(self.now, battery)
+    }
+
+    /// Alimente une machine par une batterie, ou par l'alimentation commune avec
+    /// `None`. Un cycle commence seulement si la batterie contient déjà toute son
+    /// énergie : il ne s'arrête donc jamais en route. Un cycle en cours garde sa
+    /// source. Une machine sur batterie ne dépend plus de
+    /// [`Engine::set_power_limit`] ni de [`Engine::set_energy_budget`].
+    ///
+    /// # Errors
+    /// Refuse une machine ou une batterie inconnue.
+    pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> Result<(), Error> {
+        if battery.is_some_and(|battery| self.battery(battery).is_none()) {
+            return Err(Error::UnknownBattery);
+        }
+        if !self.factory.set_battery(id, battery) {
+            return Err(Error::UnknownMachine);
+        }
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Fixe la puissance de recharge d'une batterie, nulle si elle est débranchée.
+    /// Cette puissance n'est pas prise sur la puissance commune : l'application
+    /// partage elle-même sa source. Pendant la simulation, préférer
+    /// [`Command::SetRecharge`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse une batterie inconnue.
+    pub fn set_recharge(&mut self, id: BatteryId, power: Power) -> Result<(), Error> {
+        let changed = self
+            .factory
+            .set_recharge(self.now, id, power)
+            .ok_or(Error::UnknownBattery)?;
+        self.changed |= changed;
+        Ok(())
+    }
+
+    /// Lit une batterie à la date courante.
+    pub fn battery(&self, id: BatteryId) -> Option<BatteryState> {
+        self.factory.battery(self.now, id)
+    }
+
     /// Lit l'état d'une machine.
     pub fn machine(&self, id: MachineId) -> Option<Status> {
         self.factory.status(id)
@@ -569,12 +626,13 @@ impl Engine {
         self.factory.set_energy_budget(budget);
     }
 
-    /// Puissance prise par les machines en marche.
+    /// Puissance prise à l'alimentation commune par les machines en marche.
     pub fn power_used(&self) -> Power {
         self.factory.power_used()
     }
 
-    /// Énergie consommée jusqu'à la date courante.
+    /// Énergie prise à l'alimentation commune jusqu'à la date courante. Les batteries
+    /// et leur recharge n'y sont pas comptées.
     pub fn energy_used(&self) -> Energy {
         self.factory.energy_used(self.now)
     }
@@ -621,7 +679,7 @@ impl Engine {
             return Err("the time remainder is too large");
         }
         if !self.factory.agrees_with(self.now, &self.stores) {
-            return Err("a running cycle does not match the date or its reservation");
+            return Err("a running cycle or a battery does not match the date or its reservation");
         }
         let (mut updates, mut meetings) = (BTreeSet::new(), BTreeSet::new());
         for (key, action) in self.agenda.entries() {
@@ -636,6 +694,7 @@ impl Engine {
                     | Command::SetKeepInputs(id, _)
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
+                Action::Apply(Command::SetRecharge(id, _)) => self.battery(id).is_some(),
                 Action::Apply(Command::Transfer(..) | Command::TransferAll(_)) => true,
                 Action::Update(id) => {
                     updates.insert(id)
@@ -708,13 +767,18 @@ impl Engine {
     /// À chaque date : fins de cycle, rendez-vous, commandes, systèmes, puis départs.
     fn advance(&mut self, target: SimTime, mut emit: impl FnMut(SimTime, Event)) {
         self.start_machines(&mut emit);
-        while let Some(at) = [self.factory.next_finish(), self.agenda.next_date()]
-            .into_iter()
-            .flatten()
-            .min()
-            .filter(|at| *at <= target)
+        while let Some(at) = [
+            self.factory.next_finish(),
+            self.factory.next_recharge(),
+            self.agenda.next_date(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .filter(|at| *at <= target)
         {
             self.now = at;
+            self.changed |= self.factory.next_recharge() == Some(at);
             for id in self.factory.finish_due(at, &mut self.stores) {
                 self.changed = true;
                 emit(at, Event::Finished(id));
@@ -797,6 +861,12 @@ impl Engine {
                 if self.factory.set_cycles(machine, cycles) {
                     self.changed = true;
                     emit(self.now, Event::CyclesChanged(machine, cycles));
+                }
+            }
+            Command::SetRecharge(id, power) => {
+                if self.factory.set_recharge(self.now, id, power) == Some(true) {
+                    self.changed = true;
+                    emit(self.now, Event::RechargeChanged(id, power));
                 }
             }
             Command::Transfer(line, to) => self.transfer(&[(line, to)], sequence, emit),

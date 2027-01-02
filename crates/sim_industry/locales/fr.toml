@@ -5,4 +5,5 @@ locale = "fr"
 [messages]
 "industry.blocked.power" = "puissance insuffisante"
 "industry.blocked.energy" = "énergie restante insuffisante pour un cycle entier"
+"industry.blocked.battery" = "batterie trop faible pour un cycle entier"
 "industry.blocked.overflow" = "au-delà des limites de la simulation"

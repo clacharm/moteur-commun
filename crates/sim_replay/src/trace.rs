@@ -76,6 +76,7 @@ fn describe(event: Event) -> (u64, u64, u64) {
         Event::CyclesChanged(id, None) => (12, id.number(), 0),
         Event::Transferred(sequence) => (13, sequence.number(), 0),
         Event::Refused(sequence, refusal) => (14, sequence.number(), text(refusal.key())),
+        Event::RechargeChanged(id, power) => (15, id.number(), power.milliwatts()),
     }
 }
 

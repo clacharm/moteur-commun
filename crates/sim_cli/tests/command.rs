@@ -194,6 +194,38 @@ keep_inputs = { machine = "workshop:saw", value = false }
 }
 
 #[test]
+fn a_battery_is_shown() {
+    let folder = Folder::new("battery");
+    let text = read(SCENARIO)
+        + r#"battery = "workshop:pack"
+[[batteries]]
+id = "workshop:pack"
+capacity_j = 15_000
+[[commands]]
+at_seconds = 12
+recharge = { battery = "workshop:pack", power_w = 20 }
+"#;
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) = run(&[
+        "run",
+        &scenario,
+        "--content",
+        CONTENT,
+        "--until",
+        "22",
+        "--events",
+    ]);
+    assert!(success, "{errors}");
+    for line in [
+        "10 s, workshop:saw : bloquée, batterie trop faible pour un cycle entier",
+        "12 s, workshop:pack : recharge 20 W",
+        "  workshop:pack : 5200 sur 15000 J, recharge 20 W",
+    ] {
+        assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+    }
+}
+
+#[test]
 fn a_shared_space_is_shown() {
     let folder = Folder::new("space");
     let text = read(SCENARIO)

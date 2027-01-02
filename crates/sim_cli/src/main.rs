@@ -1,5 +1,6 @@
 //! Programme `simwright` : lancer, sauvegarder et reprendre une simulation sans écran.
 
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,11 +9,12 @@ use clap::{Arg, ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcomm
 use serde::{Deserialize, Serialize};
 use simwright::content::{self, Catalog, Diagnostic};
 use simwright::engine::{self, Engine, Event, SimTime};
-use simwright::industry::{self, MachineId, Status};
+use simwright::industry::{self, Status};
 use simwright::localization::{Translations, requested_language};
 use simwright::persistence::{self, load, save, write_file};
 use simwright::resources;
 use simwright::scenario::{self, Names, Scenario};
+use simwright::units::Power;
 
 const SECOND: u64 = 1_000_000_000;
 const LOCALES: [&str; 2] = [
@@ -181,7 +183,7 @@ impl Texts {
     fn event(&self, names: &Names, at: SimTime, event: Event) -> Option<String> {
         let date = seconds(at);
         let machine = |key, id, detail: &str| {
-            let name = machine_name(names, id);
+            let name = name(&names.machines, id);
             let arguments: [(&str, &dyn Display); 3] =
                 [("date", &date), ("machine", &name), ("reason", &detail)];
             self.say(key, &arguments)
@@ -197,6 +199,12 @@ impl Texts {
             Event::KeepInputsChanged(id, false) => machine("cli.event.shares", id, ""),
             Event::CyclesChanged(id, Some(cycles)) => machine("cli.event.cycles", id, &cycles.to_string()),
             Event::CyclesChanged(id, None) => machine("cli.event.endless", id, ""),
+            Event::RechargeChanged(id, power) => {
+                let battery = name(&names.batteries, id);
+                let arguments: [(&str, &dyn Display); 3] =
+                    [("date", &date), ("battery", &battery), ("power", &watts(power))];
+                self.say("cli.event.recharge", &arguments)
+            }
             Event::Transferred(_) => self.say("cli.event.transferred", &[("date", &date)]),
             Event::Refused(_, refusal) => {
                 let reason = self.say(refusal.key(), &[]);
@@ -247,6 +255,21 @@ impl Texts {
                     println!("  {}", self.say(key, &arguments));
                 }
             }
+        }
+        if !world.names.batteries.is_empty() {
+            println!("\n{}", self.say("cli.batteries", &[]));
+        }
+        for (battery, id) in &world.names.batteries {
+            let Some(state) = engine.battery(*id) else {
+                continue;
+            };
+            let arguments: [(&str, &dyn Display); 4] = [
+                ("battery", battery),
+                ("charge", &state.charge.joules().0),
+                ("capacity", &state.capacity.joules().0),
+                ("power", &watts(state.recharge)),
+            ];
+            println!("  {}", self.say("cli.battery", &arguments));
         }
         println!("\n{}", self.say("cli.machines", &[]));
         for (machine, id) in &world.names.machines {
@@ -323,9 +346,13 @@ impl Texts {
     }
 }
 
-fn machine_name(names: &Names, wanted: MachineId) -> &str {
+/// Puissance en watts entiers : les fichiers n'en contiennent pas d'autres.
+fn watts(power: Power) -> u64 {
+    power.milliwatts() / 1_000
+}
+
+fn name<T: PartialEq>(names: &BTreeMap<String, T>, wanted: T) -> &str {
     names
-        .machines
         .iter()
         .find(|(_, id)| **id == wanted)
         .map_or("?", |(name, _)| name)

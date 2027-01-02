@@ -23,6 +23,7 @@ pub enum Command {
         machine: MachineId,
         cycles: Option<u64>,
     },
+    SetRecharge(BatteryId, Power),
     Transfer(Line, InventoryId),
     TransferAll(Vec<(Line, InventoryId)>),
 }
@@ -42,6 +43,7 @@ pub enum Event {
     PriorityChanged(MachineId, u32),
     KeepInputsChanged(MachineId, bool),
     CyclesChanged(MachineId, Option<u64>),
+    RechargeChanged(BatteryId, Power),
     Transferred(Sequence),
     Refused(Sequence, Refusal),
 }
@@ -54,6 +56,7 @@ pub enum Error {
     DuplicateSystem,
     UnknownSystem,
     UnknownMachine,
+    UnknownBattery,
     TimeOverflow,
     SequenceExhausted,
     Running,
@@ -85,6 +88,10 @@ pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId
 pub fn set_cycles(&mut self, id: MachineId, cycles: Option<u64>) -> Result<(), Error>
 pub fn set_priority(&mut self, id: MachineId, priority: u32) -> Result<(), Error>
 pub fn set_keep_inputs(&mut self, id: MachineId, keep: bool) -> Result<(), Error>
+pub fn add_battery(&mut self, battery: Battery) -> BatteryId
+pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
+pub fn set_recharge(&mut self, id: BatteryId, power: Power) -> Result<(), Error>
+pub fn battery(&self, id: BatteryId) -> Option<BatteryState>
 pub fn machine(&self, id: MachineId) -> Option<Status>
 pub fn set_power_limit(&mut self, limit: Option<Power>)
 pub fn set_energy_budget(&mut self, budget: Option<Energy>)
@@ -238,6 +245,10 @@ pub enum Blocked {
         needed: Energy,
         left: Energy,
     },
+    Battery {
+        needed: Energy,
+        free: Energy,
+    },
     Overflow,
 }
 
@@ -255,6 +266,10 @@ pub struct Factory {
 
 // impl Factory
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
+pub fn add_battery(&mut self, now: SimTime, battery: Battery) -> BatteryId
+pub fn set_battery(&mut self, id: MachineId, battery: Option<BatteryId>) -> bool
+pub fn set_recharge(&mut self, now: SimTime, id: BatteryId, power: Power) -> Option<bool>
+pub fn battery(&self, now: SimTime, id: BatteryId) -> Option<BatteryState>
 pub fn set_power_limit(&mut self, limit: Option<Power>)
 pub fn set_energy_budget(&mut self, budget: Option<Energy>)
 pub fn set_enabled(&mut self, id: MachineId, enabled: bool) -> Option<bool>
@@ -266,9 +281,31 @@ pub fn power_used(&self) -> Power
 pub fn energy_used(&self, now: SimTime) -> Energy
 pub fn agrees_with(&self, now: SimTime, stores: &Stores) -> bool
 pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
+pub fn next_recharge(&self) -> Option<SimTime>
 pub fn next_finish(&self) -> Option<SimTime>
 pub fn finish_due(&mut self, now: SimTime, stores: &mut Stores) -> Vec<MachineId>
 pub fn start_ready(&mut self, now: SimTime, stores: &mut Stores) -> Vec<Change>
+
+pub struct BatteryId(/* private */);
+
+// impl BatteryId
+pub fn number(self) -> u64
+
+pub struct Battery {
+    pub capacity: Energy,
+    pub charge: Energy,
+    pub recharge: Power,
+}
+
+pub struct BatteryState {
+    pub capacity: Energy,
+    pub charge: Energy,
+    pub reserved: Energy,
+    pub recharge: Power,
+}
+
+// impl BatteryState
+pub fn free(&self) -> Energy
 ```
 
 ## `simwright::content`
@@ -407,6 +444,7 @@ pub const LOCALES: &[&str]
 pub struct Names {
     pub inventories: BTreeMap<String, InventoryId>,
     pub machines: BTreeMap<String, MachineId>,
+    pub batteries: BTreeMap<String, BatteryId>,
 }
 
 pub struct Scenario {
@@ -558,6 +596,7 @@ pub const fn milliwatts(self) -> u64
 pub fn checked_add(self, other: Self) -> Option<Self>
 pub fn checked_sub(self, other: Self) -> Option<Self>
 pub fn during(self, duration: SimDuration) -> Energy
+pub fn time_for(self, energy: Energy) -> Option<SimDuration>
 
 // impl Energy
 pub fn from_joules(value: u64) -> Self

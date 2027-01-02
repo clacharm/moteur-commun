@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use sim_content::Catalog;
 use sim_engine::{AppointmentId, Command, Engine, Error, Event, SimDuration, SimTime, SystemId};
-use sim_industry::MachineId;
+use sim_industry::{Battery, BatteryId, MachineId};
 use sim_localization::Translations;
 use sim_persistence::Error as FileError;
 use sim_replay::{Answer, Divergence, Journal, LOCALES, Recorder};
 use sim_resources::{InventoryId, Line, ResourceId};
-use sim_units::Power;
+use sim_units::{Energy, Power};
 
 const SECOND: u64 = 1_000_000_000;
 const CONTENT: &str = r#"
@@ -45,6 +45,7 @@ struct World {
     dock: InventoryId,
     hold: InventoryId,
     machines: [MachineId; 2],
+    battery: BatteryId,
     ore: ResourceId,
     plate: ResourceId,
 }
@@ -66,6 +67,12 @@ fn world() -> World {
     let recipe = catalog.recipe("space:roll").unwrap().clone();
     let machines = [(); 2].map(|()| engine.add_machine(recipe.clone(), dock, dock));
     engine.set_power_limit(Power::from_watts(1_500));
+    let battery = engine.add_battery(Battery {
+        capacity: Energy::from_joules(20_000),
+        charge: Energy::from_joules(9_000),
+        recharge: Power::default(),
+    });
+    engine.set_battery(machines[1], Some(battery)).unwrap();
     engine
         .register(SystemId(3), SimDuration::from_secs(20).unwrap())
         .unwrap();
@@ -74,6 +81,7 @@ fn world() -> World {
         dock,
         hold,
         machines,
+        battery,
         ore,
         plate,
     }
@@ -117,7 +125,7 @@ fn play(world: &mut World, seed: u64, mut between: impl FnMut(&mut Recorder)) ->
                 Line::new(world.dock, world.ore, draw(8)),
                 Line::new(world.hold, world.plate, draw(4)),
             );
-            let command = match draw(10) {
+            let command = match draw(11) {
                 0 => Command::SetMachine(machine, draw(3) > 0),
                 1 => Command::SetPriority(machine, draw(3) as u32),
                 2 => Command::SetKeepInputs(machine, draw(2) == 0),
@@ -137,6 +145,7 @@ fn play(world: &mut World, seed: u64, mut between: impl FnMut(&mut Recorder)) ->
                     world.recorder.cancel(id);
                     continue;
                 }
+                9 => Command::SetRecharge(world.battery, Power::from_milliwatts(draw(900_000))),
                 _ => Command::Transfer(Line::new(world.dock, world.plate, draw(3)), world.hold),
             };
             let _ = world.recorder.submit(at, command);

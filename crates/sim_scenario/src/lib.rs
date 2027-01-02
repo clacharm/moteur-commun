@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sim_content::reader::{Reader, is_key, join};
 use sim_content::{Catalog, Diagnostic, Problem};
 use sim_engine::{Command, Engine, SimDuration, SimTime};
-use sim_industry::{MachineId, Recipe};
+use sim_industry::{Battery, BatteryId, MachineId, Recipe};
 use sim_resources::{InventoryId, Line, Refusal, ResourceId};
 use sim_units::{Energy, Power};
 use toml::de::DeTable;
@@ -32,6 +32,9 @@ pub struct Names {
     pub inventories: BTreeMap<String, InventoryId>,
     /// Machines.
     pub machines: BTreeMap<String, MachineId>,
+    /// Batteries. Absentes des noms enregistrés avant leur arrivée.
+    #[serde(default)]
+    pub batteries: BTreeMap<String, BatteryId>,
 }
 
 /// Scénario vérifié. Pour rejouer depuis le début, copier son moteur.
@@ -41,7 +44,7 @@ pub struct Scenario {
     pub key: String,
     /// Simulation à la date 0, prête à avancer.
     pub engine: Engine,
-    /// Noms des lieux et des machines.
+    /// Noms des lieux, des machines et des batteries.
     pub names: Names,
 }
 
@@ -57,6 +60,7 @@ impl Scenario {
             catalog,
             places: BTreeMap::new(),
             machines: BTreeMap::new(),
+            batteries: BTreeMap::new(),
         }
         .scenario();
         match scenario {
@@ -84,6 +88,7 @@ struct Builder<'a> {
     catalog: &'a Catalog,
     places: BTreeMap<String, (usize, Option<InventoryId>)>,
     machines: BTreeMap<String, (usize, Option<MachineId>)>,
+    batteries: BTreeMap<String, (usize, Option<BatteryId>)>,
 }
 
 impl Builder<'_> {
@@ -104,6 +109,7 @@ impl Builder<'_> {
                 "power_limit_w",
                 "energy_budget_j",
                 "inventories",
+                "batteries",
                 "machines",
                 "commands",
             ],
@@ -119,6 +125,10 @@ impl Builder<'_> {
             let path = &path;
             self.inventory(Item { table, at, path }, &mut engine);
         }
+        for (at, path, table) in self.reader.tables(&root, "", "batteries") {
+            let path = &path;
+            self.battery(Item { table, at, path }, &mut engine);
+        }
         for (at, path, table) in self.reader.tables(&root, "", "machines") {
             let path = &path;
             self.machine(Item { table, at, path }, &mut engine);
@@ -133,6 +143,7 @@ impl Builder<'_> {
             names: Names {
                 inventories: known(self.places),
                 machines: known(self.machines),
+                batteries: known(self.batteries),
             },
         })
     }
@@ -185,11 +196,51 @@ impl Builder<'_> {
         }
     }
 
+    /// Sans `charge_j`, la batterie est pleine. Sans `recharge_w`, elle est débranchée.
+    fn battery(&mut self, item: Item<'_>, engine: &mut Engine) {
+        self.reader.only(
+            item.table,
+            item.path,
+            &["id", "capacity_j", "charge_j", "recharge_w"],
+        );
+        let key = self.key(item, "id");
+        let joules = |value| Some(Energy::from_joules(value));
+        let capacity = self
+            .reader
+            .number(item.table, item.at, item.path, "capacity_j", joules);
+        let charge = self.optional(item, "charge_j", joules);
+        let recharge = self
+            .optional(item, "recharge_w", Power::from_watts)
+            .unwrap_or_default();
+        let id = capacity.map(|capacity| {
+            if charge.is_some_and(|charge| charge > capacity) {
+                self.expected(item, "charge_j", "a charge within the capacity");
+            }
+            engine.add_battery(Battery {
+                capacity,
+                charge: charge.unwrap_or(capacity),
+                recharge,
+            })
+        });
+        if let Some(key) = key {
+            self.declare(item, &key, |builder| &mut builder.batteries, id);
+        }
+    }
+
     fn machine(&mut self, item: Item<'_>, engine: &mut Engine) {
         self.reader.only(
             item.table,
             item.path,
-            &["id", "recipe", "from", "to", "cycles", "priority", "keep_inputs"],
+            &[
+                "id",
+                "recipe",
+                "from",
+                "to",
+                "cycles",
+                "priority",
+                "keep_inputs",
+                "battery",
+            ],
         );
         let key = self.key(item, "id");
         let recipe = self.recipe(item);
@@ -200,6 +251,11 @@ impl Builder<'_> {
             .optional(item, "priority", |value| u32::try_from(value).ok())
             .unwrap_or(0);
         let keep = item.table.contains_key("keep_inputs") && self.flag(item, "keep_inputs") == Some(true);
+        let battery = item
+            .table
+            .contains_key("battery")
+            .then(|| self.find(item, "battery", |builder| &builder.batteries))
+            .flatten();
         let mut id = None;
         if let (Some(recipe), Some(from), Some(to)) = (recipe, from, to) {
             // Sans cette vérification, la machine resterait bloquée pour toujours.
@@ -209,11 +265,17 @@ impl Builder<'_> {
                     self.expected(item, name, "an inventory that lists every resource of the recipe");
                 }
             }
+            let cycle = recipe.power.during(recipe.duration);
+            let state = battery.and_then(|battery| engine.battery(battery));
+            if state.is_some_and(|state| state.capacity < cycle) {
+                self.expected(item, "battery", "a battery that holds the energy of a full cycle");
+            }
             let machine = engine.add_machine(recipe, from, to);
             id = engine
                 .set_cycles(machine, cycles)
                 .and_then(|()| engine.set_priority(machine, priority))
                 .and_then(|()| engine.set_keep_inputs(machine, keep))
+                .and_then(|()| engine.set_battery(machine, battery))
                 .is_ok()
                 .then_some(machine);
         }
@@ -223,7 +285,15 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 6] = ["start", "stop", "priority", "cycles", "keep_inputs", "transfer"];
+        const ACTIONS: [&str; 7] = [
+            "start",
+            "stop",
+            "priority",
+            "cycles",
+            "keep_inputs",
+            "recharge",
+            "transfer",
+        ];
         self.reader.only(
             item.table,
             item.path,
@@ -234,6 +304,7 @@ impl Builder<'_> {
                 "priority",
                 "cycles",
                 "keep_inputs",
+                "recharge",
                 "transfer",
             ],
         );
@@ -249,13 +320,14 @@ impl Builder<'_> {
             .collect();
         let command = match chosen[..] {
             ["transfer"] => self.transfer(item),
+            ["recharge"] => self.recharge(item),
             [name @ ("priority" | "cycles" | "keep_inputs")] => self.setting(item, name),
             [name] => self
                 .find(item, name, |builder| &builder.machines)
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, priority, cycles, keep_inputs and transfer",
+                    "exactly one of start, stop, priority, cycles, keep_inputs, recharge and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None
@@ -304,6 +376,17 @@ impl Builder<'_> {
             u32::try_from(value).ok()
         });
         Some(Command::SetPriority(machine?, value?))
+    }
+
+    fn recharge(&mut self, item: Item<'_>) -> Option<Command> {
+        let path = &join(item.path, "recharge");
+        let item = self.details(item, "recharge", path)?;
+        self.reader.only(item.table, path, &["battery", "power_w"]);
+        let battery = self.find(item, "battery", |builder| &builder.batteries);
+        let power = self
+            .reader
+            .number(item.table, item.at, path, "power_w", Power::from_watts);
+        Some(Command::SetRecharge(battery?, power?))
     }
 
     /// Une table, ou une liste de tables pour plusieurs transferts faits ensemble.

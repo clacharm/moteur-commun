@@ -303,7 +303,14 @@ demandes et le rejeu sont livrés par sim_replay.
 Le format 2 ajoute la priorité des machines ; le format 1 reste lisible, avec une priorité nulle. Le format 3 ajoute la place
 commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dans les formats précédents.
 
-Le format 5 ajoute la commande de plusieurs transferts.
+Le format 5 ajoute la commande de plusieurs transferts. Le format 6 ajoute les batteries.
+
+**Décision du 2 janvier 2027, batteries.** Une batterie alimente une machine ou un groupe, à part de
+l’alimentation commune. Un cycle réserve toute son énergie au départ : il ne s’arrête jamais en route.
+Entre deux changements de débit, la charge suit une droite coupée à la capacité ; elle se calcule à toute
+date, et la date où elle suffira au prochain cycle aussi, sans pas de temps ni cumul d’arrondis. La recharge
+n’est pas prise sur la puissance commune : le partage d’une source entre machines et batteries attend un
+besoin réel. sim_energy reste à extraire à ce moment-là.
 
 **Décision du 1er janvier 2027, journal.** Un enregistreur enveloppe le moteur et n’expose que les demandes
 qu’il sait noter : un changement direct des stocks ne peut pas échapper au journal. Les demandes refusées y

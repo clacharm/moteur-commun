@@ -14,6 +14,7 @@ fn every_error_is_translated() {
         Error::DuplicateSystem,
         Error::UnknownSystem,
         Error::UnknownMachine,
+        Error::UnknownBattery,
         Error::TimeOverflow,
         Error::SequenceExhausted,
         Error::Running,
