@@ -230,6 +230,7 @@ pub struct Maintenance {
     pub limit: NonZeroU64,
     pub wear: u64,
     pub recipe: Recipe,
+    pub repair: Option<Recipe>,
     pub from: InventoryId,
     pub to: InventoryId,
 }

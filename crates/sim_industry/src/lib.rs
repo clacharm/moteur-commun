@@ -43,6 +43,9 @@ pub struct Maintenance {
     pub wear: u64,
     /// Pièces consommées, restes éventuels, durée et puissance d'un entretien.
     pub recipe: Recipe,
+    /// Remplace `recipe` quand la machine est déjà usée au début de l'entretien, par
+    /// exemple pour une réparation plus longue. `None` : pas de différence.
+    pub repair: Option<Recipe>,
     /// Lieu où prendre les pièces.
     pub from: InventoryId,
     /// Lieu où ranger les restes.
@@ -214,7 +217,22 @@ struct Care {
     wear: u64,
     /// Un entretien est demandé et n'a pas commencé.
     requested: bool,
-    work: Work,
+    service: Work,
+    repair: Option<Work>,
+}
+
+impl Care {
+    fn is_worn(&self) -> bool {
+        self.wear >= self.limit.get()
+    }
+
+    /// L'usure ne change pas pendant un entretien : ce choix reste le même jusqu'à sa fin.
+    fn work(&self) -> &Work {
+        match &self.repair {
+            Some(repair) if self.is_worn() => repair,
+            _ => &self.service,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,15 +265,13 @@ impl Machine {
     }
 
     fn is_worn(&self) -> bool {
-        self.care
-            .as_ref()
-            .is_some_and(|care| care.wear >= care.limit.get())
+        self.care.as_ref().is_some_and(Care::is_worn)
     }
 
     /// Le cycle de production, ou l'entretien.
     fn work(&self, maintenance: bool) -> &Work {
         match &self.care {
-            Some(care) if maintenance => &care.work,
+            Some(care) if maintenance => care.work(),
             _ => &self.work,
         }
     }
@@ -378,10 +394,34 @@ struct CareImage {
     limit: NonZeroU64,
     wear: u64,
     requested: bool,
+    service: WorkImage,
+    repair: Option<WorkImage>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkImage {
     duration: SimDuration,
     power: Power,
     inputs: Vec<Line>,
     outputs: Vec<Line>,
+}
+
+impl From<Work> for WorkImage {
+    fn from(work: Work) -> Self {
+        Self {
+            duration: work.recipe.duration,
+            power: work.recipe.power,
+            inputs: work.inputs,
+            outputs: work.outputs,
+        }
+    }
+}
+
+impl From<WorkImage> for Work {
+    fn from(image: WorkImage) -> Self {
+        Self::restore(image.duration, image.power, image.inputs, image.outputs)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -437,10 +477,8 @@ impl From<Factory> for FactoryImage {
                         limit: care.limit,
                         wear: care.wear,
                         requested: care.requested,
-                        duration: care.work.recipe.duration,
-                        power: care.work.recipe.power,
-                        inputs: care.work.inputs,
-                        outputs: care.work.outputs,
+                        service: care.service.into(),
+                        repair: care.repair.map(WorkImage::from),
                     }),
                 })
                 .collect(),
@@ -492,7 +530,8 @@ impl TryFrom<FactoryImage> for Factory {
                     limit: care.limit,
                     wear: care.wear,
                     requested: care.requested,
-                    work: Work::restore(care.duration, care.power, care.inputs, care.outputs),
+                    service: care.service.into(),
+                    repair: care.repair.map(Work::from),
                 }),
                 enabled: saved.enabled,
                 priority: saved.priority,
@@ -607,7 +646,10 @@ impl Factory {
             limit: maintenance.limit,
             wear: maintenance.wear,
             requested: false,
-            work: Work::new(maintenance.recipe, maintenance.from, maintenance.to),
+            service: Work::new(maintenance.recipe, maintenance.from, maintenance.to),
+            repair: maintenance
+                .repair
+                .map(|repair| Work::new(repair, maintenance.from, maintenance.to)),
         });
         machine.blocked = None;
         self.update_waiting(id);
@@ -816,7 +858,12 @@ impl Factory {
         for machine in self.machines.values_mut() {
             machine.work.visit_resources(visit);
             if let Some(care) = &mut machine.care {
-                care.work.visit_resources(visit);
+                for work in [Some(&mut care.service), care.repair.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    work.visit_resources(visit);
+                }
             }
             if let Some(Blocked::Stores(refusal)) = &mut machine.blocked {
                 refusal.visit_resources(visit);

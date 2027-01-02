@@ -52,6 +52,7 @@ fn care(hold: InventoryId, wear: u64) -> Maintenance {
             duration: SimDuration::from_secs(30).unwrap(),
             power: Power::from_watts(20).unwrap(),
         },
+        repair: None,
         from: hold,
         to: hold,
     }
@@ -254,4 +255,31 @@ fn a_worn_machine_keeps_no_inputs() {
         .unwrap();
     let next = mine.engine.add_machine(press, mine.hold, mine.hold);
     assert!(mine.run(0).contains(&(0, Event::Started(next))));
+}
+
+/// Avant la panne, l'entretien est court. Après, la réparation est plus longue et plus chère.
+#[test]
+fn a_repair_can_cost_more_than_a_planned_maintenance() {
+    for (asked, started, duration, parts) in [(15, 20, 30, 5), (25, 30, 90, 2), (40, 40, 90, 2)] {
+        let mut mine = mine(7);
+        let (drill, hold) = (mine.drill, mine.hold);
+        let mut care = care(hold, 0);
+        care.repair = Some(Recipe {
+            inputs: vec![(PART, 5)],
+            duration: SimDuration::from_secs(90).unwrap(),
+            ..care.recipe.clone()
+        });
+        mine.engine.set_maintenance(drill, Some(care)).unwrap();
+        mine.maintain(asked);
+        let log = mine.run(started + duration);
+        assert!(
+            log.contains(&(started, Event::MaintenanceStarted(drill))),
+            "{log:?}"
+        );
+        assert!(
+            log.contains(&(started + duration, Event::MaintenanceFinished(drill))),
+            "{log:?}"
+        );
+        assert_eq!((mine.stock()[1], mine.wear()), (parts, 0));
+    }
 }

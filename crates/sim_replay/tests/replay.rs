@@ -77,6 +77,7 @@ fn world() -> World {
         limit: std::num::NonZeroU64::new(3).unwrap(),
         wear: 0,
         recipe: catalog.recipe("space:roll").unwrap().clone(),
+        repair: None,
         from: dock,
         to: dock,
     };

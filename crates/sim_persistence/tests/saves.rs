@@ -98,10 +98,13 @@ fn busy() -> Shop {
     let parts = engine.stores_mut().add_inventory().unwrap();
     engine.stores_mut().open(parts, wood, 50, 0).unwrap();
     engine.stores_mut().open(parts, product, 50, 0).unwrap();
+    let mut longer = catalog.recipe("shop:make").unwrap().clone();
+    longer.duration = SimDuration::from_secs(17).unwrap();
     let maintenance = Maintenance {
         limit: std::num::NonZeroU64::new(4).unwrap(),
         wear: 1,
         recipe: catalog.recipe("shop:make").unwrap().clone(),
+        repair: Some(longer),
         from: parts,
         to: parts,
     };
@@ -344,15 +347,14 @@ fn an_inconsistent_save_is_refused() {
         ("Update = 7\n", "Meet = 0\n"),
         ("id = 8\n", "id = 7\n"),
         ("next_reservation = ", "next_reservation = 0 # "),
-        ("charge = 3000000000200000", "charge = 99000000000000000"),
+        ("\ncharge = ", "\ncharge = 99"),
         ("capacity = 50\n", "capacity = 1\n"),
         ("key = \"shop:wood\"", "key = \"shop:product\""),
         ("complete = true", "complete = false"),
         ("capacity = 400\n", "capacity = 9\n"),
-        ("total = 182\n", "total = 2\n"),
+        ("total = 70\n", "total = 1\n"),
         ("limit = 4\n", "limit = 0\n"),
         ("recharge = 300000", "recharge = 300000\ncolour = 1"),
-        ("recharged = ", "recharged = 9 # "),
         ("battery = 0\n", "battery = 1\n"),
         ("unit_space = 4", "unit_space = 4\ncolour = 1"),
         ("paused = false", "paused = false\ncolour = 1"),
@@ -400,6 +402,11 @@ fn a_battery_must_match_its_running_cycle() {
             "reservation = 0\nbattery = 0",
             "reservation = 0\nbattery = 7",
             "unknown battery",
+        ),
+        (
+            "energy_done = 0\n",
+            "energy_done = 0\nrecharged = 3\n",
+            "match the date",
         ),
         ("maintenance = false", "maintenance = true", "without maintenance"),
     ] {

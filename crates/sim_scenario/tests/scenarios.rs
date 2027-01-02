@@ -492,7 +492,7 @@ fn a_machine_runs_on_a_battery() {
 }
 
 /// La scie s'use en trois cycles. Un entretien prend deux bois et rend un produit, en 10 s.
-const WORN: &str = r#"maintenance = { limit = 3, wear = 1, recipe = "workshop:make_product", from = "workshop:yard", to = "workshop:shelf" }
+const WORN: &str = r#"maintenance = { limit = 3, wear = 1, repair = "workshop:make_product", recipe = "workshop:make_product", from = "workshop:yard", to = "workshop:shelf" }
 
 [[commands]]
 at_seconds = 25
@@ -519,6 +519,11 @@ fn a_machine_wears_out_and_is_maintained() {
             "limit = 3",
             "limit = 0",
             "machines[0].maintenance.limit: expected a whole number within limits",
+        ),
+        (
+            "repair = \"workshop:make_product\"",
+            "repair = \"workshop:dance\"",
+            "machines[0].maintenance.repair: nothing of this kind is called \"workshop:dance\"",
         ),
         (
             "maintenance = {",

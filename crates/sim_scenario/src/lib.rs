@@ -245,7 +245,7 @@ impl Builder<'_> {
             ],
         );
         let key = self.key(item, "id");
-        let recipe = self.recipe(item);
+        let recipe = self.recipe(item, "recipe");
         let from = self.find(item, "from", |builder| &builder.places);
         let to = self.find(item, "to", |builder| &builder.places);
         let cycles = self.optional(item, "cycles", Some);
@@ -266,9 +266,12 @@ impl Builder<'_> {
         if let (Some(recipe), Some(from), Some(to)) = (recipe, from, to) {
             self.stored(item, &recipe, from, to, engine);
             let energy = |recipe: &Recipe| recipe.power.during(recipe.duration);
-            let care = maintenance.as_ref().map(|care| energy(&care.recipe));
+            let cares = maintenance
+                .iter()
+                .flat_map(|care| [Some(&care.recipe), care.repair.as_ref()]);
+            let largest = cares.flatten().map(energy).fold(energy(&recipe), Energy::max);
             let state = battery.and_then(|battery| engine.battery(battery));
-            if state.is_some_and(|state| state.capacity < energy(&recipe).max(care.unwrap_or_default())) {
+            if state.is_some_and(|state| state.capacity < largest) {
                 self.expected(item, "battery", "a battery that holds the energy of a full cycle");
             }
             let machine = engine.add_machine(recipe, from, to);
@@ -288,13 +291,21 @@ impl Builder<'_> {
 
     /// Sans `to`, les restes vont là où sont prises les pièces.
     fn maintenance(&mut self, item: Item<'_>, engine: &Engine) -> Option<Maintenance> {
-        self.reader
-            .only(item.table, item.path, &["limit", "wear", "recipe", "from", "to"]);
+        self.reader.only(
+            item.table,
+            item.path,
+            &["limit", "wear", "recipe", "repair", "from", "to"],
+        );
         let limit = self
             .reader
             .number(item.table, item.at, item.path, "limit", NonZeroU64::new);
         let wear = self.optional(item, "wear", Some).unwrap_or(0);
-        let recipe = self.recipe(item);
+        let recipe = self.recipe(item, "recipe");
+        let repair = item
+            .table
+            .contains_key("repair")
+            .then(|| self.recipe(item, "repair"))
+            .flatten();
         let from = self.find(item, "from", |builder| &builder.places);
         let to = if item.table.contains_key("to") {
             self.find(item, "to", |builder| &builder.places)
@@ -302,11 +313,14 @@ impl Builder<'_> {
             from
         };
         let (recipe, from, to) = (recipe?, from?, to?);
-        self.stored(item, &recipe, from, to, engine);
+        for recipe in [Some(&recipe), repair.as_ref()].into_iter().flatten() {
+            self.stored(item, recipe, from, to, engine);
+        }
         Some(Maintenance {
             limit: limit?,
             wear,
             recipe,
+            repair,
             from,
             to,
         })
@@ -531,11 +545,11 @@ impl Builder<'_> {
         id
     }
 
-    fn recipe(&mut self, item: Item<'_>) -> Option<Recipe> {
-        let key = self.key(item, "recipe")?;
+    fn recipe(&mut self, item: Item<'_>, name: &str) -> Option<Recipe> {
+        let key = self.key(item, name)?;
         let recipe = self.catalog.recipe(&key).cloned();
         if recipe.is_none() {
-            self.report(item, "recipe", Problem::NotFound(key));
+            self.report(item, name, Problem::NotFound(key));
         }
         recipe
     }

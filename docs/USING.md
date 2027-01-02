@@ -402,6 +402,7 @@ engine.set_maintenance(drill, Some(Maintenance {
     limit: NonZeroU64::new(3).unwrap(),
     wear: 0, // a new machine
     recipe: repair,
+    repair: None, // or a longer recipe, used when the machine is already worn out
     from: hold,
     to: hold,
 })).unwrap();
@@ -419,6 +420,7 @@ assert_eq!(engine.wear(drill).unwrap().cycles, 0);
 - A worn machine finishes its cycle and keeps its products. It then gives `Event::Blocked` with `Blocked::Worn`, once.
 - `Command::Maintain` is a request: the maintenance starts after the cycle in progress, as soon as the parts, the room and the energy are there. If something is missing, the machine is blocked with the usual cause, and starts by itself later. A request made twice counts once.
 - You may ask before the limit. The wear goes back to zero in the same way.
+- With `repair`, a maintenance that starts once the limit is reached uses this other recipe: longer, or with more parts. The choice is made when the maintenance starts, so a request made during the last cycle before the limit is a repair.
 - A stopped machine, or one whose cycles are finished, can be maintained. It does not start working again.
 - During a maintenance, the status is `Status::Maintenance`. It uses the same supply as the machine, common or battery, and does not count in `set_cycles`.
 - The recipe of a maintenance may come from a catalogue, like any other. It needs at least one input or one output.
@@ -483,7 +485,7 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
 - A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). A machine uses it with `battery = "<battery>"`.
-- A machine wears out with `maintenance = { limit, wear, recipe, from, to }`. `wear` is 0 and `to` is the same inventory as `from` by default.
+- A machine wears out with `maintenance = { limit, wear, recipe, repair, from, to }`. `repair` is optional, `wear` is 0 and `to` is the same inventory as `from` by default.
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.
