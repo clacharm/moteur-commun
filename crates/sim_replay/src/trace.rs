@@ -80,6 +80,13 @@ fn describe(event: Event) -> (u64, u64, u64) {
         Event::MaintenanceStarted(id) => (16, id.number(), 0),
         Event::MaintenanceFinished(id) => (17, id.number(), 0),
         Event::RecipeChanged(id) => (18, id.number(), 0),
+        Event::Arrived {
+            source,
+            delivered,
+            lost,
+            ..
+        } => (19, source.number(), mix(delivered, lost)),
+        Event::SourceChanged(id, enabled) => (20, id.number(), enabled.into()),
     }
 }
 

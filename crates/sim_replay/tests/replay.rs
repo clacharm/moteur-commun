@@ -5,7 +5,10 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use sim_content::Catalog;
-use sim_engine::{AppointmentId, Command, Engine, Error, Event, SimDuration, SimTime, SystemId};
+use sim_engine::{
+    AppointmentId, Command, Engine, Error, Event, Lot, Random, SimDuration, SimTime, Source, SourceId,
+    SystemId,
+};
 use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
 use sim_localization::Translations;
 use sim_persistence::Error as FileError;
@@ -46,6 +49,7 @@ struct World {
     hold: InventoryId,
     machines: [MachineId; 2],
     battery: BatteryId,
+    source: SourceId,
     recipes: [Recipe; 2],
     ore: ResourceId,
     plate: ResourceId,
@@ -73,6 +77,20 @@ fn world() -> World {
         outputs: vec![(ore, 1)],
         ..recipe.clone()
     };
+    let source = engine
+        .add_source(Source {
+            random: Random::named(9, "dock"),
+            shortest: SimDuration::from_secs(5).unwrap(),
+            longest: SimDuration::from_secs(40).unwrap(),
+            to: dock,
+            lots: vec![Lot {
+                resource: ore,
+                least: 1,
+                most: 6,
+                weight: 1,
+            }],
+        })
+        .unwrap();
     let battery = engine.add_battery(Battery {
         capacity: Energy::from_joules(20_000),
         charge: Energy::from_joules(9_000),
@@ -97,6 +115,7 @@ fn world() -> World {
         hold,
         machines,
         battery,
+        source,
         recipes: [recipe, melt],
         ore,
         plate,
@@ -141,7 +160,7 @@ fn play(world: &mut World, seed: u64, mut between: impl FnMut(&mut Recorder)) ->
                 Line::new(world.dock, world.ore, draw(8)),
                 Line::new(world.hold, world.plate, draw(4)),
             );
-            let command = match draw(13) {
+            let command = match draw(14) {
                 0 => Command::SetMachine(machine, draw(3) > 0),
                 1 => Command::SetPriority(machine, draw(3) as u32),
                 2 => Command::SetKeepInputs(machine, draw(2) == 0),
@@ -162,6 +181,7 @@ fn play(world: &mut World, seed: u64, mut between: impl FnMut(&mut Recorder)) ->
                     continue;
                 }
                 10 => Command::Maintain(machine),
+                12 => Command::SetSource(world.source, draw(2) == 0),
                 11 => Command::SetRecipe {
                     machine,
                     recipe: world.recipes[draw(2) as usize].clone(),

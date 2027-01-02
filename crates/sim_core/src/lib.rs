@@ -1,5 +1,8 @@
 //! Temps entier et agenda indépendant des domaines de simulation.
 
+mod random;
+
+pub use random::Random;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},

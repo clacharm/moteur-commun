@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use sim_content::Catalog;
-use sim_engine::{Command, Engine, Event, SimDuration, SimTime, SystemId};
+use sim_engine::{Command, Engine, Event, Lot, Random, SimDuration, SimTime, Source, SystemId};
 use sim_industry::{Battery, MachineId, Maintenance, Status};
 use sim_localization::Translations;
 use sim_persistence::{Error, LOCALES, load, save, write_file};
@@ -96,6 +96,28 @@ fn busy() -> Shop {
     engine.set_battery(robot, Some(battery)).unwrap();
     // Il s'use, puis attend un entretien demandé trop tôt pour que les pièces soient là.
     engine.stores_mut().open(shop.yard, product, 500, 0).unwrap();
+    let source = engine
+        .add_source(Source {
+            random: Random::named(3, "truck"),
+            shortest: SimDuration::from_secs(9).unwrap(),
+            longest: SimDuration::from_secs(31).unwrap(),
+            to: truck,
+            lots: vec![
+                Lot {
+                    resource: wood,
+                    least: 2,
+                    most: 9,
+                    weight: 3,
+                },
+                Lot {
+                    resource: product,
+                    least: 0,
+                    most: 4,
+                    weight: 1,
+                },
+            ],
+        })
+        .unwrap();
     let parts = engine.stores_mut().add_inventory().unwrap();
     engine.stores_mut().open(parts, wood, 50, 0).unwrap();
     engine.stores_mut().open(parts, product, 50, 0).unwrap();
@@ -140,6 +162,8 @@ fn busy() -> Shop {
             },
         ),
         (60, Command::Maintain(robot)),
+        (250, Command::SetSource(source, false)),
+        (350, Command::SetSource(source, true)),
         (80, Command::Transfer(Line::new(truck, wood, 6), parts)),
         (160, Command::Maintain(robot)),
         (240, Command::Maintain(robot)),
@@ -323,7 +347,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 9] {
+    for version in [0, 10] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -335,12 +359,14 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 8", "schema_version = 1")
+        .replace("schema_version = 9", "schema_version = 1")
         .replace("priority = 0\n", "")
         .replace("keep_inputs = false\n", "")
         .replace("spaces = []\n", "")
         .replace("batteries = []\n", "")
-        .replace("maintenance = false\n", "");
+        .replace("maintenance = false\n", "")
+        .replace("\nsources = []\n", "\n");
+    assert!(!old.contains("\nsources"), "{old}");
     assert!(!old.contains("maintenance"), "{old}");
     assert!(!old.contains("batter"), "{old}");
     assert!(!old.contains("keep_inputs"), "{old}");
@@ -374,6 +400,9 @@ fn an_inconsistent_save_is_refused() {
         ("complete = true", "complete = false"),
         ("capacity = 400\n", "capacity = 9\n"),
         ("total = 70\n", "total = 1\n"),
+        ("shortest = 9000000000", "shortest = 99000000000"),
+        ("\nnext = ", "\nnext = 1 # "),
+        ("weight = 3", "weight = 4294967296"),
         ("limit = 4\n", "limit = 0\n"),
         ("recharge = 300000", "recharge = 300000\ncolour = 1"),
         ("battery = 0\n", "battery = 1\n"),
