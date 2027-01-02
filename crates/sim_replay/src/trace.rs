@@ -91,6 +91,10 @@ fn describe(event: Event) -> (u64, u64, u64) {
         Event::Cooled(id) => (22, id.number(), 0),
         Event::HeatLoadChanged(id, power) => (23, id.number(), power.milliwatts()),
         Event::CoolingChanged(id) => (24, id.number(), 0),
+        Event::PowerLimitChanged(Some(power)) => (25, 0, power.milliwatts()),
+        Event::PowerLimitChanged(None) => (26, 0, 0),
+        Event::RechargePriorityChanged(id, Some(priority)) => (27, id.number(), priority.into()),
+        Event::RechargePriorityChanged(id, None) => (28, id.number(), 0),
     }
 }
 

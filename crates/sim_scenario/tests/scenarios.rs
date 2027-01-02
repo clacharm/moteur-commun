@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, heat_load, cooling, source and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, recharge_priority, power_limit, heat_load, cooling, source and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -729,6 +729,81 @@ fn a_machine_waits_for_its_heat_circuit() {
         ),
     ] {
         assert!(text.contains(old), "{old}");
+        let found = errors(&text.replace(old, new));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with(expected), "{found:?}");
+    }
+}
+
+/// La scie prend 1 000 W sur 1 200 W ; la batterie se contente du reste.
+const SHARED: &str = r#"
+[[batteries]]
+id = "workshop:pack"
+capacity_j = 20_000
+charge_j = 0
+recharge_w = 700
+recharge_priority = 3
+
+[[commands]]
+at_seconds = 5
+recharge_priority = { battery = "workshop:pack", value = 0 }
+
+[[commands]]
+at_seconds = 12
+power_limit = { power_w = 400 }
+
+[[commands]]
+at_seconds = 14
+power_limit = {}
+
+[[commands]]
+at_seconds = 15
+recharge_priority = { battery = "workshop:pack" }
+"#;
+
+#[test]
+fn a_battery_shares_the_common_power() {
+    let text = REFERENCE.replace("power_limit_w = 1000", "power_limit_w = 1_200") + SHARED;
+    assert!(text.contains("1_200"));
+    let mut scenario = load(&text);
+    let pack = scenario.names.batteries["workshop:pack"];
+    let mut charges = Vec::new();
+    let mut log = Vec::new();
+    for second in [5, 10, 12, 14, 16] {
+        log.extend(run(&mut scenario.engine, second));
+        let state = scenario.engine.battery(pack).unwrap();
+        charges.push((state.charge.joules().0, state.received.milliwatts() / 1_000));
+    }
+    // À rang égal, la scie repart avant la recharge. Après la panne, son cycle prend tout.
+    assert_eq!(
+        charges,
+        [(1_000, 200), (2_000, 200), (2_400, 0), (2_400, 700), (3_800, 700)]
+    );
+    for wanted in [
+        (5, Event::RechargePriorityChanged(pack, Some(0))),
+        (12, Event::PowerLimitChanged(Power::from_watts(400))),
+        (14, Event::PowerLimitChanged(None)),
+        (15, Event::RechargePriorityChanged(pack, None)),
+    ] {
+        assert!(log.contains(&wanted), "{wanted:?} {log:?}");
+    }
+    for (old, new, expected) in [
+        (
+            "recharge_priority = 3",
+            "recharge_priority = -3",
+            "batteries[0].recharge_priority: expected a whole number within limits",
+        ),
+        (
+            "power_w = 400",
+            "power_w = -4",
+            "commands[1].power_limit.power_w: expected a whole number within limits",
+        ),
+        (
+            "value = 0",
+            "level = 0",
+            "commands[0].recharge_priority.level: unknown field",
+        ),
+    ] {
         let found = errors(&text.replace(old, new));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].ends_with(expected), "{found:?}");

@@ -305,14 +305,15 @@ commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dan
 
 Le format 5 ajoute la commande de plusieurs transferts. Le format 6 ajoute les batteries.
 Le format 7 ajoute l’usure et l’entretien. Le format 8 ajoute le changement de recette.
-Le format 9 ajoute les arrivages au hasard. Le format 10 ajoute les circuits thermiques et la chaleur des recettes.
+Le format 9 ajoute les arrivages au hasard. Le format 10 ajoute les circuits thermiques et la chaleur des recettes. Le format 11 ajoute les recharges
+prises sur la puissance commune.
 
 **Décision du 2 janvier 2027, batteries.** Une batterie alimente une machine ou un groupe, à part de
 l’alimentation commune. Un cycle réserve toute son énergie au départ : il ne s’arrête jamais en route.
 Entre deux changements de débit, la charge suit une droite coupée à la capacité ; elle se calcule à toute
 date, et la date où elle suffira au prochain cycle aussi, sans pas de temps ni cumul d’arrondis. La recharge
-n’est pas prise sur la puissance commune : le partage d’une source entre machines et batteries attend un
-besoin réel. sim_energy reste à extraire à ce moment-là.
+a sa propre source, sauf si l’application la branche sur la puissance commune : voir la décision sur la
+puissance partagée.
 
 **Décision du 2 janvier 2027, usure.** L’usure compte les cycles terminés, un entier exact et rejouable. À la
 limite, la machine finit son cycle puis attend un entretien demandé par une commande datée. L’entretien est
@@ -333,6 +334,12 @@ figurent avec leur motif. Les événements n’y sont pas : le rejeu les redonne
 du temps réel et ne sont pas notées. Une empreinte tous les
 256 événements situe un écart, même après un changement du moteur. Elle ignore les identifiants de
 ressources, qui changent avec le catalogue, et ne couvre pas les stocks : comparer aussi l’état final.
+
+**Décision du 2 janvier 2027, puissance partagée.** La recharge d’une batterie peut être prise sur la
+puissance commune, à un rang, parmi les machines. Elle est recalculée à chaque examen et peut donc baisser à
+tout moment ; un cycle commencé se termine toujours, même si la puissance commune baisse. Ce branchement est
+un choix pour chaque batterie : sans lui, la recharge garde sa propre source. L’énergie prise est exactement
+la charge gagnée plus ce que les cycles de la batterie ont consommé, et le budget d’énergie l’arrête à temps.
 
 **Décision du 2 janvier 2027, chaleur.** Un circuit reçoit la chaleur des cycles et l’évacue par paliers, que
 l’application calcule avec sa propre loi : une puissance quatrième rendrait les dates de seuil approchées. La

@@ -347,7 +347,7 @@ fn a_truncated_save_is_always_refused() {
 
 #[test]
 fn another_version_is_refused_before_its_content() {
-    for version in [0, 11] {
+    for version in [0, 12] {
         let text = format!("schema_version = {version}\nsomething = \"new\"");
         assert_eq!(load(&text, &base()), Err(Error::Version(version)));
     }
@@ -359,7 +359,7 @@ fn a_save_of_version_1_still_loads() {
     run(&mut engine, 155);
     let text = save(&engine, &base(), "").unwrap();
     let old = text
-        .replace("schema_version = 10", "schema_version = 1")
+        .replace("schema_version = 11", "schema_version = 1")
         .replace("priority = 0\n", "")
         .replace("keep_inputs = false\n", "")
         .replace("spaces = []\n", "")
@@ -597,5 +597,70 @@ fn a_heat_circuit_must_match_its_machines() {
             panic!("{new} was accepted");
         };
         assert!(detail.contains(reason), "{detail}");
+    }
+}
+
+#[test]
+fn a_shared_recharge_is_saved_at_any_moment() {
+    let mut world = shop();
+    let engine = &mut world.engine;
+    engine.set_power_limit(Power::from_watts(1_300));
+    engine.set_energy_budget(Some(Energy::from_joules(90_000)));
+    let battery = engine.add_battery(Battery {
+        capacity: Energy::from_joules(9_000),
+        charge: Energy::from_joules(100),
+        recharge: Power::from_milliwatts(777_777),
+    });
+    engine.set_recharge_priority(battery, Some(2)).unwrap();
+    for (second, command) in [
+        (21, Command::SetPowerLimit { limit: None }),
+        (
+            30,
+            Command::SetPowerLimit {
+                limit: Power::from_watts(600),
+            },
+        ),
+        (
+            44,
+            Command::SetRechargePriority {
+                battery,
+                priority: None,
+            },
+        ),
+        (
+            47,
+            Command::SetRechargePriority {
+                battery,
+                priority: Some(0),
+            },
+        ),
+    ] {
+        engine.submit(SimTime(second * SECOND), command).unwrap();
+    }
+    let mut resumed = engine.clone();
+    let mut middle = None;
+    for half in 1..=120 {
+        let date = SimTime(half * SECOND / 2);
+        engine.run_until(date, |_, _| {}).unwrap();
+        resumed.run_until(date, |_, _| {}).unwrap();
+        resumed = reload(&resumed);
+        assert_eq!(resumed, *engine, "{half}");
+        if half == 7 {
+            middle = Some(save(engine, &base(), "").unwrap());
+        }
+    }
+    let text = middle.unwrap();
+    let line = |name: &str| text.lines().find(|line| line.starts_with(name)).unwrap();
+    for (old, new) in [
+        (line("received = "), "received = 777778"),
+        (line("received = "), ""),
+        (line("taken = "), ""),
+        ("priority = 2", ""),
+    ] {
+        assert!(text.contains(old), "{old}\n{text}");
+        let Err(Error::Invalid(detail)) = load(&text.replace(old, new), &base()) else {
+            panic!("{old} -> {new} was accepted");
+        };
+        assert!(detail.contains("common supply"), "{detail}");
     }
 }
