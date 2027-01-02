@@ -27,6 +27,8 @@ Read this guide at that same commit: the API still changes. If you use `cargo-de
 | Make things with machines | `industry::Recipe` and `Engine::add_machine` |
 | Run machines on a battery | `industry::Battery` and `Engine::set_battery` |
 | Wear machines out and maintain them | `industry::Maintenance` and `Engine::set_maintenance` |
+| Receive goods at random dates | `Engine::add_source` |
+| Draw at random in your own rules | `engine::Random` |
 | Save a game and load it again | `persistence::{save, load, write_file}` |
 | Record a game and replay it | `replay::{Recorder, Journal}` |
 | Describe resources and recipes in files | `content::Catalog` |
@@ -300,7 +302,7 @@ assert!(matches!(
 engine.submit(SimTime(70_000_000_000), Command::SetMachine(saw, false)).unwrap();
 ```
 
-- At one date, the order is: cycles that end, appointments, commands, periodic systems, then cycles that start. Machines go by priority, the smallest number first, then in the order you added them: the first one gets the last piece.
+- At one date, the order is: cycles that end, random deliveries, appointments, commands, periodic systems, then cycles that start. Machines go by priority, the smallest number first, then in the order you added them: the first one gets the last piece.
 - Inputs are reserved at the start and leave the stock at the end, when the outputs appear.
 - `Event::Blocked` comes once for each cause. A new delivery or a finished cycle wakes the machine by itself.
 - During the simulation, move goods with `Command::Transfer`: it is dated, so a replay gives the same result. It answers with `Event::Transferred` or `Event::Refused`. For several goods at once, or an exchange, use `Command::TransferAll(vec![(line, to), ...])`: all the moves are done in the order given, or none. Each one may use the space freed by the ones before it, so unload first. `Stores::transfer_all` does the same between two runs.
@@ -428,6 +430,51 @@ assert_eq!(engine.wear(drill).unwrap().cycles, 0);
 - `wear` gives the cycles since the last maintenance and the limit, `None` for a machine that does not wear out. `set_maintenance` starts again from the `wear` you give, and is refused during a maintenance.
 - To repair without waiting for a player, react to `Blocked::Worn`, or plan the command in advance.
 
+## Random deliveries
+
+A source brings goods into the world at random dates: a ship that calls at a station, for example. The dates and the goods depend only on its seed, so the same game always gets the same deliveries.
+
+```rust
+use simwright::engine::{Engine, Event, Lot, Random, SimDuration, SimTime, Source};
+use simwright::resources::ResourceId;
+
+const HOUR: u64 = 3_600;
+let (ice, parts) = (ResourceId(1), ResourceId(2));
+let mut engine = Engine::new(SimDuration::from_secs(1).unwrap());
+let dock = engine.stores_mut().add_inventory().unwrap();
+engine.stores_mut().open(dock, ice, 100_000, 0).unwrap();
+engine.stores_mut().open(dock, parts, 1_000, 0).unwrap();
+
+let source = engine.add_source(Source {
+    random: Random::named(42, "station:dock"), // the seed of the game, and a name of its own
+    shortest: SimDuration::from_secs(20 * HOUR).unwrap(),
+    longest: SimDuration::from_secs(60 * HOUR).unwrap(),
+    to: dock,
+    lots: vec![
+        Lot { resource: ice, least: 5_000, most: 15_000, weight: 3 },
+        Lot { resource: parts, least: 100, most: 500, weight: 1 },
+    ],
+}).unwrap();
+
+let next = engine.source(source).unwrap().next.unwrap(); // you may announce it
+let mut arrivals = Vec::new();
+engine.run_until(next, |at, event| {
+    if let Event::Arrived { resource, delivered, lost, .. } = event {
+        arrivals.push((at, resource, delivered, lost));
+    }
+}).unwrap();
+assert_eq!(arrivals.len(), 1);
+assert_eq!(arrivals[0].0, next);
+```
+
+- Each arrival brings one lot. A lot of weight 3 comes three times as often as a lot of weight 1. The quantity is between `least` and `most`, both included, in units of stock. The first arrival comes after one full delay.
+- What does not fit is lost: `Event::Arrived` gives the quantity `delivered` and the quantity `lost`. `Stores::room_for` tells how much would still fit, and `Stores::deliver` brings goods in the same way between two runs.
+- Arrivals come after the cycles that end and before the commands of the same date, so a transfer can use them at once. They wake the machines that wait for them.
+- `Command::SetSource(source, false)` stops a source and `true` starts it again, with `Event::SourceChanged`. `set_source` does the same between two runs. The calendar and the draws go on during the stop: what should have arrived is cancelled, and the later arrivals do not change.
+- Add the sources before you create a `Recorder`. `add_source` refuses a description that makes no sense, or a resource that the inventory does not accept.
+
+`Random` is also there for your own rules, such as an accident or a discovery: `between(1, 6)` rolls a dice, and `next_number` gives a whole number on 64 bits. Use one `Random` for each purpose, with `Random::named(seed, "purpose")`: one more draw somewhere then changes nothing elsewhere. It implements the `serde` traits: keep it in your own state and save it with the game. Draw only in reaction to the events and dates of the engine, never for the display. It is not made for secrets.
+
 ## Describe the start in a file
 
 A scenario lists the stocks, the machines and the dated commands of a start. It uses the keys of a catalogue. Loading it gives an engine at date 0.
@@ -482,11 +529,12 @@ assert_eq!(scenario.engine.stores().balance(shelf, chair).unwrap().total, 3);
 ```
 
 - Machines and commands keep the order of the file: at equal priority, the first machine gets the last piece.
-- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }` or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
+- A command is one of `start = "<machine>"`, `stop = "<machine>"`, `maintain = "<machine>"`, `recipe = { machine, recipe, from, to }`, `priority = { machine, value }`, `cycles = { machine, value }` (without `value`: no end), `keep_inputs = { machine, value }` (`true` or `false`), `recharge = { battery, power_w }`, `source = { source, value }` (`true` or `false`) or `transfer = { resource, quantity, from, to }`. For several transfers done together, give a list of these tables. Its date is at least 1 second.
 - An inventory may have a `capacity` shared by all its stocks. The `capacity` of each stock is then optional, and `unit_space` gives the space taken by one unit (1 by default).
 - Optional fields: `power_limit_w`, `energy_budget_j` and `step_seconds` (1 by default) at the top, `cycles`, `priority`, `keep_inputs` and `battery` for a machine, `quantity` for a stock (0 by default).
 - A battery is a table of `[[batteries]]`, with `id`, `capacity_j`, `charge_j` (full by default) and `recharge_w` (0 by default: not plugged in). A machine uses it with `battery = "<battery>"`.
 - A machine wears out with `maintenance = { limit, wear, recipe, repair, from, to }`. `repair` is optional, `wear` is 0 and `to` is the same inventory as `from` by default.
+- Random deliveries are tables of `[[sources]]`, with `id`, `seed`, `shortest_seconds`, `longest_seconds`, `to` and `lots = [{ resource, least, most, weight }]`. `weight` is 1 by default. The key of a source is part of its seed, so two sources may share the same `seed`.
 - Errors have the same form as those of the content files. An unknown field is an error.
 - `names` stays valid after a save. It implements the `serde` traits, so you can keep it in your own state.
 - To start again, clone the engine before you run it. Register your own periodic systems after loading.

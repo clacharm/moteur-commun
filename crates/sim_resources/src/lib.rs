@@ -562,6 +562,29 @@ impl Stores {
         Ok(())
     }
 
+    /// Nombre d'unités qui entreraient encore, selon la capacité de cette ressource et
+    /// la place commune du lieu. `None` : ce lieu n'accepte pas cette ressource.
+    pub fn room_for(&self, inventory: InventoryId, resource: ResourceId) -> Option<u64> {
+        let slot = (inventory, resource);
+        let room = self.slots.get(&slot)?.room();
+        let shared = self
+            .space(inventory)
+            .and_then(|space| space.free().checked_div(self.unit_space(slot)));
+        Some(shared.map_or(room, |shared| room.min(shared)))
+    }
+
+    /// Fait entrer dans le monde ce qui tient d'une livraison, et rend la quantité
+    /// entrée : zéro si ce lieu est plein ou n'accepte pas cette ressource.
+    pub fn deliver(&mut self, line: Line) -> u64 {
+        let room = self.room_for(line.inventory, line.resource).unwrap_or(0);
+        let amount = line.amount.min(room);
+        self.update(
+            &BTreeMap::from([((line.inventory, line.resource), amount)]),
+            |balance, amount| balance.total += amount,
+        );
+        amount
+    }
+
     /// Déplace immédiatement une quantité libre vers un autre lieu.
     ///
     /// # Errors

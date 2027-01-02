@@ -278,6 +278,37 @@ maintain = "workshop:saw"
 }
 
 #[test]
+fn deliveries_are_written() {
+    let folder = Folder::new("deliveries");
+    let text = read(SCENARIO)
+        + r#"[[sources]]
+id = "workshop:supplier"
+seed = 1
+shortest_seconds = 7
+longest_seconds = 7
+to = "workshop:yard"
+lots = [{ resource = "workshop:wood", least = 905, most = 905 }]
+[[commands]]
+at_seconds = 8
+source = { source = "workshop:supplier", value = false }
+[[commands]]
+at_seconds = 9
+source = { source = "workshop:supplier", value = true }
+"#;
+    let scenario = folder.write("s.toml", &text);
+    let (success, output, errors) =
+        run(&["run", &scenario, "--content", CONTENT, "--until", "9", "--events"]);
+    assert!(success, "{errors}");
+    for line in [
+        "7 s, workshop:supplier : 900 de workshop:wood livrés, 5 perdus",
+        "8 s, workshop:supplier : arrivages arrêtés",
+        "9 s, workshop:supplier : arrivages relancés",
+    ] {
+        assert!(output.lines().any(|found| found == line), "{line}\n{output}");
+    }
+}
+
+#[test]
 fn a_shared_space_is_shown() {
     let folder = Folder::new("space");
     let text = read(SCENARIO)

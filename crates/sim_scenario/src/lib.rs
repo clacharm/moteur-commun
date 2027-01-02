@@ -9,7 +9,7 @@ use std::num::NonZeroU64;
 use serde::{Deserialize, Serialize};
 use sim_content::reader::{Reader, is_key, join};
 use sim_content::{Catalog, Diagnostic, Problem};
-use sim_engine::{Command, Engine, SimDuration, SimTime};
+use sim_engine::{Command, Engine, Error, Lot, Random, SimDuration, SimTime, Source, SourceId};
 use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
 use sim_resources::{InventoryId, Line, Refusal, ResourceId};
 use sim_units::{Energy, Power};
@@ -36,6 +36,9 @@ pub struct Names {
     /// Batteries. Absentes des noms enregistrés avant leur arrivée.
     #[serde(default)]
     pub batteries: BTreeMap<String, BatteryId>,
+    /// Sources d'arrivages. Absentes des noms enregistrés avant leur arrivée.
+    #[serde(default)]
+    pub sources: BTreeMap<String, SourceId>,
 }
 
 /// Scénario vérifié. Pour rejouer depuis le début, copier son moteur.
@@ -45,7 +48,7 @@ pub struct Scenario {
     pub key: String,
     /// Simulation à la date 0, prête à avancer.
     pub engine: Engine,
-    /// Noms des lieux, des machines et des batteries.
+    /// Noms des lieux, des machines, des batteries et des sources.
     pub names: Names,
 }
 
@@ -62,6 +65,7 @@ impl Scenario {
             places: BTreeMap::new(),
             machines: BTreeMap::new(),
             batteries: BTreeMap::new(),
+            sources: BTreeMap::new(),
         }
         .scenario();
         match scenario {
@@ -90,6 +94,7 @@ struct Builder<'a> {
     places: BTreeMap<String, (usize, Option<InventoryId>)>,
     machines: BTreeMap<String, (usize, Option<MachineId>)>,
     batteries: BTreeMap<String, (usize, Option<BatteryId>)>,
+    sources: BTreeMap<String, (usize, Option<SourceId>)>,
 }
 
 impl Builder<'_> {
@@ -112,6 +117,7 @@ impl Builder<'_> {
                 "inventories",
                 "batteries",
                 "machines",
+                "sources",
                 "commands",
             ],
         );
@@ -134,6 +140,10 @@ impl Builder<'_> {
             let path = &path;
             self.machine(Item { table, at, path }, &mut engine);
         }
+        for (at, path, table) in self.reader.tables(&root, "", "sources") {
+            let path = &path;
+            self.source(Item { table, at, path }, &mut engine);
+        }
         for (at, path, table) in self.reader.tables(&root, "", "commands") {
             let path = &path;
             self.command(Item { table, at, path }, &mut engine);
@@ -145,6 +155,7 @@ impl Builder<'_> {
                 inventories: known(self.places),
                 machines: known(self.machines),
                 batteries: known(self.batteries),
+                sources: known(self.sources),
             },
         })
     }
@@ -226,6 +237,85 @@ impl Builder<'_> {
         if let Some(key) = key {
             self.declare(item, &key, |builder| &mut builder.batteries, id);
         }
+    }
+
+    fn source(&mut self, item: Item<'_>, engine: &mut Engine) {
+        let Item { table, at, path } = item;
+        self.reader.only(
+            table,
+            path,
+            &["id", "seed", "shortest_seconds", "longest_seconds", "to", "lots"],
+        );
+        let key = self.key(item, "id");
+        let seed = self.reader.number(table, at, path, "seed", Some);
+        let shortest = self
+            .reader
+            .number(table, at, path, "shortest_seconds", SimDuration::from_secs);
+        let longest = self
+            .reader
+            .number(table, at, path, "longest_seconds", SimDuration::from_secs);
+        let to = self.find(item, "to", |builder| &builder.places);
+        self.reader.field(table, at, path, "lots");
+        let tables = self.reader.tables(table, path, "lots");
+        let lots: Vec<_> = tables
+            .iter()
+            .filter_map(|(at, path, table)| self.lot(Item { table, at: *at, path }))
+            .collect();
+        let mut id = None;
+        if let (Some(seed), Some(shortest), Some(longest), Some(to)) = (seed, shortest, longest, to)
+            && lots.len() == tables.len()
+        {
+            let ordered = shortest.nanos() <= longest.nanos();
+            // Le nom de la source sépare ses tirages de ceux des autres, à graine égale.
+            let random = Random::named(seed, key.as_deref().unwrap_or_default());
+            match engine.add_source(Source {
+                random,
+                shortest,
+                longest,
+                to,
+                lots,
+            }) {
+                Ok(source) => id = Some(source),
+                Err(Error::UnknownStock) => {
+                    self.expected(item, "to", "an inventory that lists every resource of the lots");
+                }
+                Err(_) if !ordered => {
+                    self.expected(item, "longest_seconds", "a delay not shorter than the shortest");
+                }
+                Err(_) if table.contains_key("lots") => {
+                    self.expected(item, "lots", "at least one lot with a weight");
+                }
+                Err(_) => {}
+            }
+        }
+        if let Some(key) = key {
+            self.declare(item, &key, |builder| &mut builder.sources, id);
+        }
+    }
+
+    fn lot(&mut self, item: Item<'_>) -> Option<Lot> {
+        let Item { table, at, path } = item;
+        self.reader
+            .only(table, path, &["resource", "least", "most", "weight"]);
+        let resource = self.resource(item);
+        let least = self.reader.number(table, at, path, "least", Some);
+        let most = self.reader.number(table, at, path, "most", Some);
+        let weight = if table.contains_key("weight") {
+            self.reader
+                .number(table, at, path, "weight", |value| u32::try_from(value).ok())
+        } else {
+            Some(1)
+        };
+        if least.zip(most).is_some_and(|(least, most)| least > most) {
+            self.expected(item, "most", "a quantity not smaller than the least");
+            return None;
+        }
+        Some(Lot {
+            resource: resource?,
+            least: least?,
+            most: most?,
+            weight: weight?,
+        })
     }
 
     fn machine(&mut self, item: Item<'_>, engine: &mut Engine) {
@@ -344,7 +434,7 @@ impl Builder<'_> {
     }
 
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 9] = [
+        const ACTIONS: [&str; 10] = [
             "start",
             "stop",
             "maintain",
@@ -353,6 +443,7 @@ impl Builder<'_> {
             "cycles",
             "keep_inputs",
             "recharge",
+            "source",
             "transfer",
         ];
         self.reader.only(
@@ -368,6 +459,7 @@ impl Builder<'_> {
                 "cycles",
                 "keep_inputs",
                 "recharge",
+                "source",
                 "transfer",
             ],
         );
@@ -384,6 +476,15 @@ impl Builder<'_> {
         let command = match chosen[..] {
             ["transfer"] => self.transfer(item),
             ["recharge"] => self.recharge(item),
+            ["source"] => {
+                let path = &join(item.path, "source");
+                self.details(item, "source", path).and_then(|item| {
+                    self.reader.only(item.table, path, &["source", "value"]);
+                    let source = self.find(item, "source", |builder| &builder.sources);
+                    let enabled = self.flag(item, "value");
+                    Some(Command::SetSource(source?, enabled?))
+                })
+            }
             ["recipe"] => self.change(item, engine),
             [name @ ("priority" | "cycles" | "keep_inputs")] => self.setting(item, name),
             ["maintain"] => {
@@ -402,7 +503,7 @@ impl Builder<'_> {
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge and transfer",
+                    "exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, source and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None

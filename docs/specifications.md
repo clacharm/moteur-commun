@@ -305,6 +305,7 @@ commune des lieux. Le format 4 ajoute le réglage des pièces gardées, faux dan
 
 Le format 5 ajoute la commande de plusieurs transferts. Le format 6 ajoute les batteries.
 Le format 7 ajoute l’usure et l’entretien. Le format 8 ajoute le changement de recette.
+Le format 9 ajoute les arrivages au hasard.
 
 **Décision du 2 janvier 2027, batteries.** Une batterie alimente une machine ou un groupe, à part de
 l’alimentation commune. Un cycle réserve toute son énergie au départ : il ne s’arrête jamais en route.
@@ -319,6 +320,12 @@ une recette ordinaire faite par la machine : il passe par les mêmes contrôles 
 d’énergie. Ni hasard ni usure au temps de marche tant qu’aucune application ne les demande.
 Un robot qui change de travail reste une seule machine : sa recette change par une commande datée, plutôt que
 de partager une usure entre plusieurs machines dont une seule travaille.
+
+**Décision du 2 janvier 2027, hasard.** Chaque usage a sa propre suite, tirée de la graine de la partie et d’un
+nom : ajouter une source ne change pas les tirages des autres. L’algorithme, SplitMix64, est écrit dans
+sim_core et vérifié par des valeurs publiées : une dépendance pourrait changer la suite d’une version à
+l’autre. Une source arrêtée continue ses tirages sans livrer, pour que son calendrier ne dépende pas des
+arrêts. Ce qui ne tient pas dans le stock est perdu et signalé.
 
 **Décision du 1er janvier 2027, journal.** Un enregistreur enveloppe le moteur et n’expose que les demandes
 qu’il sait noter : un changement direct des stocks ne peut pas échapper au journal. Les demandes refusées y

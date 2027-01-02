@@ -9,14 +9,18 @@
 //! assert_eq!(count, 30);
 //! ```
 
+mod source;
+
 use serde::{Deserialize, Serialize};
 use sim_core::{Key, Phase, Scheduler};
-pub use sim_core::{Sequence, SimDuration, SimTime};
+pub use sim_core::{Random, Sequence, SimDuration, SimTime};
 use sim_industry::{
     Battery, BatteryId, BatteryState, Blocked, Change, Factory, MachineId, Maintenance, Recipe, Status, Wear,
 };
 use sim_resources::{InventoryId, Line, Refusal, ResourceId, Stores};
 use sim_units::{Energy, Power};
+use source::Sources;
+pub use source::{Lot, Source, SourceId, SourceState};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
@@ -72,6 +76,9 @@ pub enum Command {
     },
     /// Demande l'entretien d'une machine, après son cycle en cours.
     Maintain(MachineId),
+    /// Arrête ou relance une source d'arrivages, sans changer son calendrier ni ses
+    /// tirages : ce qui devait arriver pendant l'arrêt est annulé.
+    SetSource(SourceId, bool),
     /// Déplace une quantité libre vers un autre lieu.
     Transfer(Line, InventoryId),
     /// Fait plusieurs transferts dans l'ordre donné, tous ou aucun. Voir
@@ -96,6 +103,7 @@ impl Command {
             | Self::SetKeepInputs(..)
             | Self::SetRecharge(..)
             | Self::Maintain(_)
+            | Self::SetSource(..)
             | Self::SetCycles { .. } => {}
         }
     }
@@ -134,6 +142,19 @@ pub enum Event {
     RecipeChanged(MachineId),
     /// La puissance de recharge d'une batterie a changé.
     RechargeChanged(BatteryId, Power),
+    /// Un arrivage a été livré. Ce qui ne tenait pas est perdu.
+    Arrived {
+        /// Source de l'arrivage.
+        source: SourceId,
+        /// Ressource livrée.
+        resource: ResourceId,
+        /// Quantité entrée en stock.
+        delivered: u64,
+        /// Quantité perdue, faute de place.
+        lost: u64,
+    },
+    /// Une source d'arrivages est relancée ou arrêtée.
+    SourceChanged(SourceId, bool),
     /// Un transfert demandé a été fait.
     Transferred(Sequence),
     /// Un transfert demandé était impossible à sa date. Rien n'a changé.
@@ -177,6 +198,13 @@ pub enum Error {
     NoMaintenance,
     /// Un entretien est en cours.
     MaintenanceRunning,
+    /// La source demandée est absente.
+    UnknownSource,
+    /// Une source a besoin d'un délai et de quantités dans l'ordre, et d'au moins un
+    /// lot de poids non nul.
+    InvalidSource,
+    /// Le lieu n'existe pas ou n'accepte pas une des ressources.
+    UnknownStock,
     /// La date dépasse l'horizon.
     TimeOverflow,
     /// Tous les numéros de l'agenda sont utilisés.
@@ -197,6 +225,9 @@ impl Error {
             Self::UnknownBattery => "engine.error.unknown_battery",
             Self::NoMaintenance => "engine.error.no_maintenance",
             Self::MaintenanceRunning => "engine.error.maintenance_running",
+            Self::UnknownSource => "engine.error.unknown_source",
+            Self::InvalidSource => "engine.error.invalid_source",
+            Self::UnknownStock => "engine.error.unknown_stock",
             Self::TimeOverflow => "engine.error.time_overflow",
             Self::SequenceExhausted => "engine.error.sequence_exhausted",
             Self::Running => "engine.error.running",
@@ -215,6 +246,9 @@ impl std::fmt::Display for Error {
             Self::UnknownBattery => "batterie inconnue",
             Self::NoMaintenance => "cette machine n’a pas d’entretien",
             Self::MaintenanceRunning => "entretien en cours",
+            Self::UnknownSource => "source d’arrivages inconnue",
+            Self::InvalidSource => "source d’arrivages mal décrite",
+            Self::UnknownStock => "ce lieu n’accepte pas cette ressource",
             Self::TimeOverflow => "horizon temporel dépassé",
             Self::SequenceExhausted => "séquences épuisées",
             Self::Running => "mettre en pause avant le pas manuel",
@@ -263,6 +297,9 @@ struct EngineImage {
     appointments: BTreeSet<AppointmentId>,
     systems: Vec<SystemImage>,
     agenda: Vec<EntryImage>,
+    // Absentes des sauvegardes de version 1 à 8.
+    #[serde(default)]
+    sources: Sources,
     stores: Stores,
     factory: Factory,
 }
@@ -310,6 +347,7 @@ impl From<Engine> for EngineImage {
                     action: action.clone(),
                 })
                 .collect(),
+            sources: engine.sources,
             stores: engine.stores,
             factory: engine.factory,
         }
@@ -352,6 +390,7 @@ impl TryFrom<EngineImage> for Engine {
                 .ok_or("a sequence number is repeated or too large")?,
             appointments: image.appointments,
             next_appointment: image.next_appointment,
+            sources: image.sources,
             stores: image.stores,
             factory: image.factory,
             changed: image.changed,
@@ -379,6 +418,7 @@ pub struct Engine {
     agenda: Scheduler<Action>,
     appointments: BTreeSet<AppointmentId>,
     next_appointment: u64,
+    sources: Sources,
     stores: Stores,
     factory: Factory,
     /// Un changement peut permettre à une machine de démarrer.
@@ -399,6 +439,7 @@ impl Engine {
             agenda: Scheduler::default(),
             appointments: BTreeSet::new(),
             next_appointment: 0,
+            sources: Sources::default(),
             stores: Stores::default(),
             factory: Factory::default(),
             changed: false,
@@ -425,6 +466,7 @@ impl Engine {
             agenda,
             appointments,
             next_appointment,
+            sources,
             stores,
             factory,
             changed,
@@ -434,6 +476,7 @@ impl Engine {
             && *agenda == other.agenda
             && *appointments == other.appointments
             && *next_appointment == other.next_appointment
+            && *sources == other.sources
             && *stores == other.stores
             && *factory == other.factory
             && *changed == other.changed
@@ -510,6 +553,9 @@ impl Engine {
             Command::Maintain(id) if self.factory.wear(id).is_none() => {
                 return Err(Error::NoMaintenance);
             }
+            Command::SetSource(id, _) if self.source(id).is_none() => {
+                return Err(Error::UnknownSource);
+            }
             Command::SetRecharge(id, _) if self.battery(id).is_none() => {
                 return Err(Error::UnknownBattery);
             }
@@ -545,6 +591,32 @@ impl Engine {
     /// Annule un rendez-vous. Renvoie `false` s'il est déjà passé ou annulé.
     pub fn cancel(&mut self, id: AppointmentId) -> bool {
         self.appointments.remove(&id)
+    }
+
+    /// Ajoute une source d'arrivages : du stock livré à des dates tirées au hasard. Le
+    /// premier arrivage suit un délai complet. Chacun est signalé par
+    /// [`Event::Arrived`], avant les commandes de la même date.
+    ///
+    /// # Errors
+    /// Refuse une description incohérente, ou une ressource que le lieu n'accepte pas.
+    pub fn add_source(&mut self, source: Source) -> Result<SourceId, Error> {
+        self.sources.add(self.now, source, &self.stores)
+    }
+
+    /// Arrête ou relance une source, sans changer son calendrier ni ses tirages.
+    /// Pendant la simulation, préférer [`Command::SetSource`], qui est datée.
+    ///
+    /// # Errors
+    /// Refuse une source inconnue.
+    pub fn set_source(&mut self, id: SourceId, enabled: bool) -> Result<(), Error> {
+        self.source(id).ok_or(Error::UnknownSource)?;
+        self.sources.set_enabled(id, enabled);
+        Ok(())
+    }
+
+    /// Lit l'état d'une source et la date de son prochain arrivage.
+    pub fn source(&self, id: SourceId) -> Option<SourceState> {
+        self.sources.state(id)
     }
 
     /// Lit les stocks.
@@ -756,6 +828,7 @@ impl Engine {
 
     fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         self.stores.visit_resources(visit);
+        self.sources.visit_resources(visit);
         self.factory.visit_resources(visit);
         for action in self.agenda.actions_mut() {
             if let Action::Apply(command) = action {
@@ -772,6 +845,9 @@ impl Engine {
         if !self.factory.agrees_with(self.now, &self.stores) {
             return Err("a running cycle or a battery does not match the date or its reservation");
         }
+        if self.sources.next_date().is_some_and(|next| next <= self.now) {
+            return Err("an arrival is planned at a closed date");
+        }
         let (mut updates, mut meetings) = (BTreeSet::new(), BTreeSet::new());
         for (key, action) in self.agenda.entries() {
             if key.at <= self.now {
@@ -787,6 +863,7 @@ impl Engine {
                     | Command::SetRecipe { machine: id, .. }
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
+                Action::Apply(Command::SetSource(id, _)) => self.source(id).is_some(),
                 Action::Apply(Command::SetRecharge(id, _)) => self.battery(id).is_some(),
                 Action::Apply(Command::Transfer(..) | Command::TransferAll(_)) => true,
                 Action::Update(id) => {
@@ -857,12 +934,13 @@ impl Engine {
         Ok(())
     }
 
-    /// À chaque date : fins de cycle, rendez-vous, commandes, systèmes, puis départs.
+    /// À chaque date : fins de cycle, arrivages, rendez-vous, commandes, systèmes, puis départs.
     fn advance(&mut self, target: SimTime, mut emit: impl FnMut(SimTime, Event)) {
         self.start_machines(&mut emit);
         while let Some(at) = [
             self.factory.next_finish(),
             self.factory.next_recharge(),
+            self.sources.next_date(),
             self.agenda.next_date(),
         ]
         .into_iter()
@@ -875,6 +953,12 @@ impl Engine {
             for change in self.factory.finish_due(at, &mut self.stores) {
                 self.changed = true;
                 emit(at, change.into());
+            }
+            while let Some(arrival) = self.sources.deliver(at, &mut self.stores) {
+                if let Some(event) = arrival {
+                    self.changed = true;
+                    emit(at, event);
+                }
             }
             while let Some((_, sequence, action)) = self.agenda.pop_due(at) {
                 match action {
@@ -963,6 +1047,11 @@ impl Engine {
             }
             Command::Maintain(id) => {
                 self.changed |= self.factory.maintain(id) == Some(true);
+            }
+            Command::SetSource(id, enabled) => {
+                if self.sources.set_enabled(id, enabled) {
+                    emit(self.now, Event::SourceChanged(id, enabled));
+                }
             }
             Command::SetRecharge(id, power) => {
                 if self.factory.set_recharge(self.now, id, power) == Some(true) {

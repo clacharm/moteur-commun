@@ -31,6 +31,7 @@ pub enum Command {
         to: InventoryId,
     },
     Maintain(MachineId),
+    SetSource(SourceId, bool),
     Transfer(Line, InventoryId),
     TransferAll(Vec<(Line, InventoryId)>),
 }
@@ -54,6 +55,13 @@ pub enum Event {
     CyclesChanged(MachineId, Option<u64>),
     RecipeChanged(MachineId),
     RechargeChanged(BatteryId, Power),
+    Arrived {
+        source: SourceId,
+        resource: ResourceId,
+        delivered: u64,
+        lost: u64,
+    },
+    SourceChanged(SourceId, bool),
     Transferred(Sequence),
     Refused(Sequence, Refusal),
 }
@@ -69,6 +77,9 @@ pub enum Error {
     UnknownBattery,
     NoMaintenance,
     MaintenanceRunning,
+    UnknownSource,
+    InvalidSource,
+    UnknownStock,
     TimeOverflow,
     SequenceExhausted,
     Running,
@@ -94,6 +105,9 @@ pub fn enabled(&self, id: SystemId) -> Option<bool>
 pub fn submit(&mut self, at: SimTime, command: Command) -> Result<Sequence, Error>
 pub fn schedule(&mut self, at: SimTime) -> Result<AppointmentId, Error>
 pub fn cancel(&mut self, id: AppointmentId) -> bool
+pub fn add_source(&mut self, source: Source) -> Result<SourceId, Error>
+pub fn set_source(&mut self, id: SourceId, enabled: bool) -> Result<(), Error>
+pub fn source(&self, id: SourceId) -> Option<SourceState>
 pub fn stores(&self) -> &Stores
 pub fn stores_mut(&mut self) -> &mut Stores
 pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
@@ -127,6 +141,31 @@ pub fn drive(
     emit: impl FnMut(SimTime, Event),
 ) -> Result<(), Error>
 pub fn run_until(&mut self, target: SimTime, emit: impl FnMut(SimTime, Event)) -> Result<(), Error>
+
+pub struct SourceId(/* private */);
+
+// impl SourceId
+pub fn number(self) -> u64
+
+pub struct Lot {
+    pub resource: ResourceId,
+    pub least: u64,
+    pub most: u64,
+    pub weight: u32,
+}
+
+pub struct Source {
+    pub random: Random,
+    pub shortest: SimDuration,
+    pub longest: SimDuration,
+    pub to: InventoryId,
+    pub lots: Vec<Lot>,
+}
+
+pub struct SourceState {
+    pub enabled: bool,
+    pub next: Option<SimTime>,
+}
 ```
 
 ## `simwright::resources`
@@ -224,6 +263,8 @@ pub fn holds(&self, id: ReservationId, inputs: &[Line], outputs: &[Line]) -> boo
 pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
 pub fn complete(&mut self, id: ReservationId) -> Result<(), Refusal>
 pub fn release(&mut self, id: ReservationId) -> Result<(), Refusal>
+pub fn room_for(&self, inventory: InventoryId, resource: ResourceId) -> Option<u64>
+pub fn deliver(&mut self, line: Line) -> u64
 pub fn transfer(&mut self, from: Line, to: InventoryId) -> Result<(), Refusal>
 pub fn transfer_all(&mut self, moves: &[(Line, InventoryId)]) -> Result<(), Refusal>
 ```
@@ -495,6 +536,7 @@ pub struct Names {
     pub inventories: BTreeMap<String, InventoryId>,
     pub machines: BTreeMap<String, MachineId>,
     pub batteries: BTreeMap<String, BatteryId>,
+    pub sources: BTreeMap<String, SourceId>,
 }
 
 pub struct Scenario {
@@ -761,4 +803,12 @@ pub fn actions_mut(&mut self) -> impl Iterator<Item = &mut T>
 pub fn next_sequence(&self) -> u64
 pub fn next_date(&self) -> Option<SimTime>
 pub fn pop_due(&mut self, target: SimTime) -> Option<(SimTime, Sequence, T)>
+
+pub struct Random(/* private */);
+
+// impl Random
+pub const fn new(seed: u64) -> Self
+pub fn named(seed: u64, name: &str) -> Self
+pub fn next_number(&mut self) -> u64
+pub fn between(&mut self, first: u64, second: u64) -> u64
 ```

@@ -355,3 +355,29 @@ fn grouped_transfers_are_all_done_or_none() {
     stores.transfer_all(&[]).unwrap();
     assert_eq!(stores, before);
 }
+
+#[test]
+fn a_delivery_brings_in_what_fits() {
+    let mut stores = Stores::default();
+    let place = stores.add_inventory().unwrap();
+    let (ice, fuel, other) = (ResourceId(1), ResourceId(2), ResourceId(3));
+    stores.open(place, ice, 10, 4).unwrap();
+    stores.open(place, fuel, 100, 0).unwrap();
+    assert_eq!(stores.room_for(place, ice), Some(6));
+    stores.set_unit_space(place, ice, 0).unwrap();
+    stores.set_unit_space(place, fuel, 3).unwrap();
+    stores.limit_space(place, 20).unwrap();
+    // La glace ne prend pas de place commune ici : seule sa capacité compte.
+    assert_eq!(
+        (stores.room_for(place, ice), stores.room_for(place, fuel)),
+        (Some(6), Some(6))
+    );
+    assert_eq!(stores.deliver(Line::new(place, ice, 9)), 6);
+    assert_eq!(stores.deliver(Line::new(place, fuel, 5)), 5);
+    assert_eq!(stores.deliver(Line::new(place, fuel, 5)), 1);
+    assert_eq!(stores.balance(place, fuel).unwrap().total, 6);
+    let before = stores.clone();
+    assert_eq!(stores.deliver(Line::new(place, other, 5)), 0);
+    assert_eq!(stores.room_for(place, other), None);
+    assert_eq!(stores, before);
+}

@@ -149,10 +149,14 @@ impl Texts {
     }
 
     fn advance(&self, world: &mut World, advance: &Advance) -> Result<(), String> {
-        let World { engine, names, .. } = world;
+        let World {
+            engine,
+            names,
+            catalog,
+        } = world;
         engine
             .run_until(SimTime(advance.until * SECOND), |at, event| {
-                if let Some(line) = self.event(names, at, event).filter(|_| advance.events) {
+                if let Some(line) = self.event(names, catalog, at, event).filter(|_| advance.events) {
                     println!("{line}");
                 }
             })
@@ -180,7 +184,7 @@ impl Texts {
     }
 
     /// Ligne d'un événement. Ce programme ne crée ni système ni rendez-vous.
-    fn event(&self, names: &Names, at: SimTime, event: Event) -> Option<String> {
+    fn event(&self, names: &Names, catalog: &Catalog, at: SimTime, event: Event) -> Option<String> {
         let date = seconds(at);
         let machine = |key, id, detail: &str| {
             let name = name(&names.machines, id);
@@ -201,6 +205,31 @@ impl Texts {
             Event::KeepInputsChanged(id, false) => machine("cli.event.shares", id, ""),
             Event::CyclesChanged(id, Some(cycles)) => machine("cli.event.cycles", id, &cycles.to_string()),
             Event::CyclesChanged(id, None) => machine("cli.event.endless", id, ""),
+            Event::Arrived {
+                source,
+                resource,
+                delivered,
+                lost,
+            } => {
+                let resource = catalog.resource(resource).map_or("?", |found| &found.key);
+                let arguments: [(&str, &dyn Display); 5] = [
+                    ("date", &date),
+                    ("source", &name(&names.sources, source)),
+                    ("resource", &resource),
+                    ("delivered", &delivered),
+                    ("lost", &lost),
+                ];
+                self.say("cli.event.arrived", &arguments)
+            }
+            Event::SourceChanged(id, enabled) => {
+                let key = if enabled {
+                    "cli.event.source_on"
+                } else {
+                    "cli.event.source_off"
+                };
+                let source = name(&names.sources, id);
+                self.say(key, &[("date", &date), ("source", &source)])
+            }
             Event::RecipeChanged(id) => machine("cli.event.recipe", id, ""),
             Event::RechargeChanged(id, power) => {
                 let battery = name(&names.batteries, id);

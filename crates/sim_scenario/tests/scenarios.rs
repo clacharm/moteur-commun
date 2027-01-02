@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, recipe, priority, cycles, keep_inputs, recharge, source and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -580,4 +580,72 @@ fn a_machine_changes_its_recipe_and_its_places() {
         ),
         "{found:?}"
     );
+}
+
+const DELIVERIES: &str = r#"
+[[sources]]
+id = "workshop:supplier"
+seed = 7
+shortest_seconds = 20
+longest_seconds = 60
+to = "workshop:yard"
+lots = [{ resource = "workshop:wood", least = 5, most = 15, weight = 3 }, { resource = "workshop:wood", least = 1, most = 1 }]
+
+[[commands]]
+at_seconds = 500
+source = { source = "workshop:supplier", value = false }
+"#;
+
+#[test]
+fn deliveries_come_from_a_file() {
+    let text = REFERENCE.to_owned() + DELIVERIES;
+    let mut scenario = load(&text);
+    let supplier = scenario.names.sources["workshop:supplier"];
+    let log = run(&mut scenario.engine, 1_000);
+    let arrivals: Vec<_> = log
+        .iter()
+        .filter(|(_, event)| matches!(event, Event::Arrived { .. }))
+        .collect();
+    assert!((8..=25).contains(&arrivals.len()), "{arrivals:?}");
+    assert!(arrivals.iter().all(|(at, _)| *at <= 500));
+    assert!(log.contains(&(500, Event::SourceChanged(supplier, false))));
+    assert_eq!(run(&mut load(&text).engine, 1_000), log);
+    assert_ne!(
+        run(&mut load(&text.replace("seed = 7", "seed = 8")).engine, 1_000),
+        log
+    );
+
+    for (old, new, expected) in [
+        (
+            "longest_seconds = 60",
+            "longest_seconds = 19",
+            "sources[0].longest_seconds: expected a delay not shorter than the shortest",
+        ),
+        (
+            "most = 15",
+            "most = 4",
+            "sources[0].lots[0].most: expected a quantity not smaller than the least",
+        ),
+        (
+            "weight = 3 }, { resource = \"workshop:wood\", least = 1, most = 1 }",
+            "weight = 0 }",
+            "sources[0].lots: expected at least one lot with a weight",
+        ),
+        (
+            "to = \"workshop:yard\"\nlots",
+            "to = \"workshop:shelf\"\nlots",
+            "sources[0].to: expected an inventory that lists every resource of the lots",
+        ),
+        ("lots = [", "# [", "sources[0].lots: missing field"),
+        (
+            "value = false",
+            "value = 0",
+            "commands[0].source.value: expected true or false",
+        ),
+    ] {
+        assert!(text.contains(old), "{old}");
+        let found = errors(&text.replace(old, new));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with(expected), "{found:?}");
+    }
 }
