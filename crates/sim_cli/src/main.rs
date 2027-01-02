@@ -191,6 +191,8 @@ impl Texts {
         Some(match event {
             Event::Started(id) => machine("cli.event.started", id, ""),
             Event::Finished(id) => machine("cli.event.finished", id, ""),
+            Event::MaintenanceStarted(id) => machine("cli.event.maintenance_started", id, ""),
+            Event::MaintenanceFinished(id) => machine("cli.event.maintenance_finished", id, ""),
             Event::Blocked(id, cause) => machine("cli.event.blocked", id, &self.say(cause.key(), &[])),
             Event::MachineChanged(id, true) => machine("cli.event.enabled", id, ""),
             Event::MachineChanged(id, false) => machine("cli.event.disabled", id, ""),
@@ -283,6 +285,10 @@ impl Texts {
                     date = seconds(until);
                     "cli.running"
                 }
+                Some(Status::Maintenance { until, .. }) => {
+                    date = seconds(until);
+                    "cli.maintenance"
+                }
                 Some(Status::Blocked(cause)) => {
                     reason = self.say(cause.key(), &[]);
                     "cli.blocked"
@@ -291,6 +297,14 @@ impl Texts {
             let arguments: [(&str, &dyn Display); 3] =
                 [("machine", machine), ("date", &date), ("reason", &reason)];
             println!("  {}", self.say(key, &arguments));
+            if let Some(wear) = engine.wear(*id) {
+                let arguments: [(&str, &dyn Display); 3] = [
+                    ("machine", machine),
+                    ("cycles", &wear.cycles),
+                    ("limit", &wear.limit),
+                ];
+                println!("  {}", self.say("cli.wear", &arguments));
+            }
         }
     }
 

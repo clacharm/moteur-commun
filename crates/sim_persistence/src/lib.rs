@@ -15,13 +15,14 @@ use sim_resources::ResourceId;
 
 /// Version du format des sauvegardes. Les versions précédentes restent lisibles.
 ///
+/// - 7 : usure et entretien.
 /// - 6 : batteries.
 /// - 5 : commande de plusieurs transferts.
 /// - 4 : entrées gardées par une machine bloquée.
 /// - 3 : place commune des lieux.
 /// - 2 : priorité des machines, commandes de priorité et de nombre de cycles.
 /// - 1 : premier format.
-pub const SCHEMA_VERSION: u64 = 6;
+pub const SCHEMA_VERSION: u64 = 7;
 
 /// Fichiers de langue des erreurs, à joindre à ceux de l'application.
 pub const LOCALES: &[&str] = &[

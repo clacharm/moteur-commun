@@ -12,7 +12,9 @@
 use serde::{Deserialize, Serialize};
 use sim_core::{Key, Phase, Scheduler};
 pub use sim_core::{Sequence, SimDuration, SimTime};
-use sim_industry::{Battery, BatteryId, BatteryState, Blocked, Change, Factory, MachineId, Recipe, Status};
+use sim_industry::{
+    Battery, BatteryId, BatteryState, Blocked, Change, Factory, MachineId, Maintenance, Recipe, Status, Wear,
+};
 use sim_resources::{InventoryId, Line, Refusal, ResourceId, Stores};
 use sim_units::{Energy, Power};
 use std::{
@@ -57,6 +59,8 @@ pub enum Command {
     },
     /// Fixe la puissance de recharge d'une batterie. Nulle : la batterie est débranchée.
     SetRecharge(BatteryId, Power),
+    /// Demande l'entretien d'une machine, après son cycle en cours.
+    Maintain(MachineId),
     /// Déplace une quantité libre vers un autre lieu.
     Transfer(Line, InventoryId),
     /// Fait plusieurs transferts dans l'ordre donné, tous ou aucun. Voir
@@ -79,6 +83,7 @@ impl Command {
             | Self::SetPriority(..)
             | Self::SetKeepInputs(..)
             | Self::SetRecharge(..)
+            | Self::Maintain(_)
             | Self::SetCycles { .. } => {}
         }
     }
@@ -99,6 +104,10 @@ pub enum Event {
     Started(MachineId),
     /// Une machine a terminé un cycle : ses produits sont en stock.
     Finished(MachineId),
+    /// L'entretien d'une machine commence.
+    MaintenanceStarted(MachineId),
+    /// L'entretien d'une machine est terminé : son usure est nulle.
+    MaintenanceFinished(MachineId),
     /// Une machine ne peut pas commencer. Émis une fois par cause.
     Blocked(MachineId, Blocked),
     /// Une machine est mise en service ou arrêtée.
@@ -115,6 +124,18 @@ pub enum Event {
     Transferred(Sequence),
     /// Un transfert demandé était impossible à sa date. Rien n'a changé.
     Refused(Sequence, Refusal),
+}
+
+impl From<Change> for Event {
+    fn from(change: Change) -> Self {
+        match change {
+            Change::Started(id) => Self::Started(id),
+            Change::Finished(id) => Self::Finished(id),
+            Change::MaintenanceStarted(id) => Self::MaintenanceStarted(id),
+            Change::MaintenanceFinished(id) => Self::MaintenanceFinished(id),
+            Change::Blocked(id, cause) => Self::Blocked(id, cause),
+        }
+    }
 }
 
 /// Fichiers de langue du moteur, à joindre à ceux de l’application.
@@ -138,6 +159,10 @@ pub enum Error {
     UnknownMachine,
     /// La batterie demandée est absente.
     UnknownBattery,
+    /// Cette machine n'a pas d'entretien.
+    NoMaintenance,
+    /// Un entretien est en cours.
+    MaintenanceRunning,
     /// La date dépasse l'horizon.
     TimeOverflow,
     /// Tous les numéros de l'agenda sont utilisés.
@@ -156,6 +181,8 @@ impl Error {
             Self::UnknownSystem => "engine.error.unknown_system",
             Self::UnknownMachine => "engine.error.unknown_machine",
             Self::UnknownBattery => "engine.error.unknown_battery",
+            Self::NoMaintenance => "engine.error.no_maintenance",
+            Self::MaintenanceRunning => "engine.error.maintenance_running",
             Self::TimeOverflow => "engine.error.time_overflow",
             Self::SequenceExhausted => "engine.error.sequence_exhausted",
             Self::Running => "engine.error.running",
@@ -172,6 +199,8 @@ impl std::fmt::Display for Error {
             Self::UnknownSystem => "système inconnu",
             Self::UnknownMachine => "machine inconnue",
             Self::UnknownBattery => "batterie inconnue",
+            Self::NoMaintenance => "cette machine n’a pas d’entretien",
+            Self::MaintenanceRunning => "entretien en cours",
             Self::TimeOverflow => "horizon temporel dépassé",
             Self::SequenceExhausted => "séquences épuisées",
             Self::Running => "mettre en pause avant le pas manuel",
@@ -457,10 +486,14 @@ impl Engine {
             Command::SetMachine(id, _)
             | Command::SetPriority(id, _)
             | Command::SetKeepInputs(id, _)
+            | Command::Maintain(id)
             | Command::SetCycles { machine: id, .. }
                 if self.factory.status(id).is_none() =>
             {
                 return Err(Error::UnknownMachine);
+            }
+            Command::Maintain(id) if self.factory.wear(id).is_none() => {
+                return Err(Error::NoMaintenance);
             }
             Command::SetRecharge(id, _) if self.battery(id).is_none() => {
                 return Err(Error::UnknownBattery);
@@ -562,6 +595,28 @@ impl Engine {
             .ok_or(Error::UnknownMachine)?;
         self.changed |= changed;
         Ok(())
+    }
+
+    /// Fixe l'entretien d'une machine : elle s'use d'une unité par cycle terminé et
+    /// s'arrête à la limite, avec la cause [`Blocked::Worn`], jusqu'à un entretien
+    /// demandé par [`Command::Maintain`]. `None` : elle ne s'use pas.
+    ///
+    /// # Errors
+    /// Refuse une machine inconnue, ou un changement pendant un entretien.
+    pub fn set_maintenance(&mut self, id: MachineId, maintenance: Option<Maintenance>) -> Result<(), Error> {
+        match self.factory.set_maintenance(id, maintenance) {
+            None => Err(Error::UnknownMachine),
+            Some(false) => Err(Error::MaintenanceRunning),
+            Some(true) => {
+                self.changed = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// Lit l'usure d'une machine. `None` : machine inconnue ou sans entretien.
+    pub fn wear(&self, id: MachineId) -> Option<Wear> {
+        self.factory.wear(id)
     }
 
     /// Ajoute une batterie, pour une machine ou un groupe. Voir [`Engine::set_battery`].
@@ -692,6 +747,7 @@ impl Engine {
                     Command::SetMachine(id, _)
                     | Command::SetPriority(id, _)
                     | Command::SetKeepInputs(id, _)
+                    | Command::Maintain(id)
                     | Command::SetCycles { machine: id, .. },
                 ) => self.factory.status(id).is_some(),
                 Action::Apply(Command::SetRecharge(id, _)) => self.battery(id).is_some(),
@@ -779,9 +835,9 @@ impl Engine {
         {
             self.now = at;
             self.changed |= self.factory.next_recharge() == Some(at);
-            for id in self.factory.finish_due(at, &mut self.stores) {
+            for change in self.factory.finish_due(at, &mut self.stores) {
                 self.changed = true;
-                emit(at, Event::Finished(id));
+                emit(at, change.into());
             }
             while let Some((_, sequence, action)) = self.agenda.pop_due(at) {
                 match action {
@@ -804,13 +860,7 @@ impl Engine {
             return;
         }
         for change in self.factory.start_ready(self.now, &mut self.stores) {
-            emit(
-                self.now,
-                match change {
-                    Change::Started(id) => Event::Started(id),
-                    Change::Blocked(id, cause) => Event::Blocked(id, cause),
-                },
-            );
+            emit(self.now, change.into());
         }
     }
 
@@ -862,6 +912,9 @@ impl Engine {
                     self.changed = true;
                     emit(self.now, Event::CyclesChanged(machine, cycles));
                 }
+            }
+            Command::Maintain(id) => {
+                self.changed |= self.factory.maintain(id) == Some(true);
             }
             Command::SetRecharge(id, power) => {
                 if self.factory.set_recharge(self.now, id, power) == Some(true) {

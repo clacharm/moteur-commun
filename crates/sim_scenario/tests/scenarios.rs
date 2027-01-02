@@ -399,7 +399,7 @@ transfer = { resource = "workshop:wood", quantity = 0, from = "a:yard", to = "a:
             "s.toml:26: machines[1].from: expected an inventory that lists every resource of the recipe",
             "s.toml:29: commands[0].at_seconds: expected a whole number within limits",
             "s.toml:33: commands[1].stop: nothing of this kind is called \"a:robot\"",
-            "s.toml:34: commands[2]: expected exactly one of start, stop, priority, cycles, keep_inputs, recharge and transfer",
+            "s.toml:34: commands[2]: expected exactly one of start, stop, maintain, priority, cycles, keep_inputs, recharge and transfer",
             "s.toml:40: commands[3].transfer: expected a table",
             "s.toml:43: commands[4].transfer.quantity: expected a whole number within limits",
             "s.toml:43: commands[4].transfer.to: expected another inventory than the source",
@@ -489,4 +489,53 @@ fn a_machine_runs_on_a_battery() {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].ends_with(expected), "{found:?}");
     }
+}
+
+/// La scie s'use en trois cycles. Un entretien prend deux bois et rend un produit, en 10 s.
+const WORN: &str = r#"maintenance = { limit = 3, wear = 1, recipe = "workshop:make_product", from = "workshop:yard", to = "workshop:shelf" }
+
+[[commands]]
+at_seconds = 25
+maintain = "workshop:saw"
+"#;
+
+#[test]
+fn a_machine_wears_out_and_is_maintained() {
+    let text = REFERENCE.to_owned() + WORN;
+    let mut scenario = load(&text);
+    let saw = scenario.names.machines["workshop:saw"];
+    assert_eq!(scenario.engine.wear(saw).unwrap().cycles, 1);
+    let log = run(&mut scenario.engine, 35);
+    for wanted in [
+        (20, Event::Blocked(saw, Blocked::Worn)),
+        (25, Event::MaintenanceStarted(saw)),
+        (35, Event::MaintenanceFinished(saw)),
+        (35, Event::Started(saw)),
+    ] {
+        assert!(log.contains(&wanted), "{wanted:?} {log:?}");
+    }
+    for (old, new, expected) in [
+        (
+            "limit = 3",
+            "limit = 0",
+            "machines[0].maintenance.limit: expected a whole number within limits",
+        ),
+        (
+            "maintenance = {",
+            "maintenance = 3 # {",
+            "machines[0].maintenance: expected a table",
+        ),
+        (
+            "from = \"workshop:yard\", to = \"workshop:shelf\" }",
+            "from = \"workshop:yard\" }",
+            "machines[0].maintenance.to: expected an inventory that lists every resource of the recipe",
+        ),
+    ] {
+        assert!(text.contains(old), "{old}");
+        let found = errors(&text.replace(old, new));
+        assert!(found[0].ends_with(expected), "{found:?}");
+    }
+    let found = errors(&(REFERENCE.to_owned() + WORN.split_once("}\n").unwrap().1));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with("commands[0].maintain: expected a machine with a maintenance"));
 }

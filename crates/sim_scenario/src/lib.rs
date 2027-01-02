@@ -4,12 +4,13 @@
 //! erreurs ont la même forme que celles des contenus : fichier, ligne et champ.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 use sim_content::reader::{Reader, is_key, join};
 use sim_content::{Catalog, Diagnostic, Problem};
 use sim_engine::{Command, Engine, SimDuration, SimTime};
-use sim_industry::{Battery, BatteryId, MachineId, Recipe};
+use sim_industry::{Battery, BatteryId, MachineId, Maintenance, Recipe};
 use sim_resources::{InventoryId, Line, Refusal, ResourceId};
 use sim_units::{Energy, Power};
 use toml::de::DeTable;
@@ -240,6 +241,7 @@ impl Builder<'_> {
                 "priority",
                 "keep_inputs",
                 "battery",
+                "maintenance",
             ],
         );
         let key = self.key(item, "id");
@@ -256,18 +258,17 @@ impl Builder<'_> {
             .contains_key("battery")
             .then(|| self.find(item, "battery", |builder| &builder.batteries))
             .flatten();
+        let path = &join(item.path, "maintenance");
+        let maintenance = self
+            .details(item, "maintenance", path)
+            .and_then(|care| self.maintenance(care, engine));
         let mut id = None;
         if let (Some(recipe), Some(from), Some(to)) = (recipe, from, to) {
-            // Sans cette vérification, la machine resterait bloquée pour toujours.
-            for (name, place, amounts) in [("from", from, &recipe.inputs), ("to", to, &recipe.outputs)] {
-                let stored = |&(resource, _)| engine.stores().balance(place, resource).is_some();
-                if !amounts.iter().all(stored) {
-                    self.expected(item, name, "an inventory that lists every resource of the recipe");
-                }
-            }
-            let cycle = recipe.power.during(recipe.duration);
+            self.stored(item, &recipe, from, to, engine);
+            let energy = |recipe: &Recipe| recipe.power.during(recipe.duration);
+            let care = maintenance.as_ref().map(|care| energy(&care.recipe));
             let state = battery.and_then(|battery| engine.battery(battery));
-            if state.is_some_and(|state| state.capacity < cycle) {
+            if state.is_some_and(|state| state.capacity < energy(&recipe).max(care.unwrap_or_default())) {
                 self.expected(item, "battery", "a battery that holds the energy of a full cycle");
             }
             let machine = engine.add_machine(recipe, from, to);
@@ -276,6 +277,7 @@ impl Builder<'_> {
                 .and_then(|()| engine.set_priority(machine, priority))
                 .and_then(|()| engine.set_keep_inputs(machine, keep))
                 .and_then(|()| engine.set_battery(machine, battery))
+                .and_then(|()| engine.set_maintenance(machine, maintenance))
                 .is_ok()
                 .then_some(machine);
         }
@@ -284,10 +286,54 @@ impl Builder<'_> {
         }
     }
 
+    /// Sans `to`, les restes vont là où sont prises les pièces.
+    fn maintenance(&mut self, item: Item<'_>, engine: &Engine) -> Option<Maintenance> {
+        self.reader
+            .only(item.table, item.path, &["limit", "wear", "recipe", "from", "to"]);
+        let limit = self
+            .reader
+            .number(item.table, item.at, item.path, "limit", NonZeroU64::new);
+        let wear = self.optional(item, "wear", Some).unwrap_or(0);
+        let recipe = self.recipe(item);
+        let from = self.find(item, "from", |builder| &builder.places);
+        let to = if item.table.contains_key("to") {
+            self.find(item, "to", |builder| &builder.places)
+        } else {
+            from
+        };
+        let (recipe, from, to) = (recipe?, from?, to?);
+        self.stored(item, &recipe, from, to, engine);
+        Some(Maintenance {
+            limit: limit?,
+            wear,
+            recipe,
+            from,
+            to,
+        })
+    }
+
+    /// Sans cette vérification, la machine resterait bloquée pour toujours.
+    fn stored(
+        &mut self,
+        item: Item<'_>,
+        recipe: &Recipe,
+        from: InventoryId,
+        to: InventoryId,
+        engine: &Engine,
+    ) {
+        for (name, place, amounts) in [("from", from, &recipe.inputs), ("to", to, &recipe.outputs)] {
+            let stored = |&(resource, _)| engine.stores().balance(place, resource).is_some();
+            if !amounts.iter().all(stored) {
+                self.expected(item, name, "an inventory that lists every resource of the recipe");
+            }
+        }
+    }
+
     fn command(&mut self, item: Item<'_>, engine: &mut Engine) {
-        const ACTIONS: [&str; 7] = [
+        const ACTIONS: [&str; 8] = [
             "start",
             "stop",
+            "maintain",
             "priority",
             "cycles",
             "keep_inputs",
@@ -301,6 +347,7 @@ impl Builder<'_> {
                 "at_seconds",
                 "start",
                 "stop",
+                "maintain",
                 "priority",
                 "cycles",
                 "keep_inputs",
@@ -322,12 +369,23 @@ impl Builder<'_> {
             ["transfer"] => self.transfer(item),
             ["recharge"] => self.recharge(item),
             [name @ ("priority" | "cycles" | "keep_inputs")] => self.setting(item, name),
+            ["maintain"] => {
+                let machine = self.find(item, "maintain", |builder| &builder.machines);
+                let machine = machine.filter(|machine| {
+                    let known = engine.wear(*machine).is_some();
+                    if !known {
+                        self.expected(item, "maintain", "a machine with a maintenance");
+                    }
+                    known
+                });
+                machine.map(Command::Maintain)
+            }
             [name] => self
                 .find(item, name, |builder| &builder.machines)
                 .map(|machine| Command::SetMachine(machine, name == "start")),
             _ => {
                 let expected = Problem::Expected(
-                    "exactly one of start, stop, priority, cycles, keep_inputs, recharge and transfer",
+                    "exactly one of start, stop, maintain, priority, cycles, keep_inputs, recharge and transfer",
                 );
                 self.reader.report(item.at, item.path, expected);
                 None
