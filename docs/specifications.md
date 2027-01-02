@@ -334,6 +334,12 @@ du temps réel et ne sont pas notées. Une empreinte tous les
 256 événements situe un écart, même après un changement du moteur. Elle ignore les identifiants de
 ressources, qui changent avec le catalogue, et ne couvre pas les stocks : comparer aussi l’état final.
 
+**Décision du 2 janvier 2027, ajouts en cours de partie.** L’enregistreur note aussi la création de lieux, de
+machines et de batteries, et leurs réglages, aussitôt appliqués. Ce sont les fonctions du moteur, une par une,
+et non une description groupée : rien ne démarre avant l’avance suivante, donc un ensemble incomplet n’agit
+jamais. Une avance qui reste à la même date peut alors faire démarrer une machine : elle est notée quand le
+monde a pu changer, sinon le rejeu ne saurait pas la placer entre deux ajouts. Le journal passe au format 3.
+
 **Décision du 1er janvier 2027, transferts groupés.** Ils se font dans l’ordre donné, tous ou aucun, avec un
 seul événement. Chacun profite de la place libérée par les précédents, contrairement à un travail réservé :
 le déplacement est immédiat, donc un échange dans une soute pleine reste possible.

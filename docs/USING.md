@@ -609,7 +609,7 @@ assert!(replayed.same_world(game.engine()));
 assert_eq!(seen, [(SimTime(12), Event::Due(arrival))]);
 ```
 
-- The recorder has the same operations as the engine for requests and time: `submit`, `schedule`, `cancel`, `run_until`, `drive`, `step`, `pause`, `resume`, `set_speed`. Read everything else with `engine()`. It gives no direct access to `stores_mut` or `add_machine`, because such a change could not be replayed: use dated commands.
+- The recorder has the same operations as the engine for requests and time: `submit`, `schedule`, `cancel`, `run_until`, `drive`, `step`, `pause`, `resume`, `set_speed`. It can also add inventories, machines and batteries during the game: see below. Read everything else with `engine()`. It gives no direct access to `stores_mut`, because such a change could not be replayed: use dated commands.
 - Speed and pauses are not recorded, because they do not change the world. So compare with `same_world`, not with `==`.
 - `replay_until(date, ...)` stops earlier, for example just before a problem. `date()` gives the end of the journal.
 - If the game no longer goes the same way, for example because the rules of the engine have changed, the replay stops with a `Divergence`. `Answer` gives the request and both answers. `Events` gives two dates: the events differ somewhere between them. The journal keeps a short digest every 256 events for this.
@@ -617,7 +617,56 @@ assert_eq!(seen, [(SimTime(12), Event::Due(arrival))]);
 - To find the exact date where two games differ, use `first_difference` on their journals, loaded with the same catalogue. Then look at both worlds with `replay_until`.
 - To go on with a saved game, load the save and its journal, then use `Recorder::continue_from(engine, journal)`. It gives `None` if they do not end at the same date. `into_parts` gives both back.
 - Your own state is not in the journal. Replay it from the events and the `entries`.
-- A journal grows with the number of requests, plus one digest every 256 events. To start a shorter one, call `Recorder::new` again.
+- A journal grows with the number of requests, plus one digest every 256 events. To start a shorter one, call `Recorder::new` again. Journals of format 2 still load.
+
+### Add machines and inventories during a recorded game
+
+The player buys a robot: add it between two advances, with its inventory, its battery and its maintenance. These calls are recorded, and the replay gives the same identifiers.
+
+```rust
+use simwright::engine::{Command, Engine, Event, SimDuration, SimTime};
+use simwright::industry::{Battery, Recipe};
+use simwright::replay::Recorder;
+use simwright::resources::ResourceId;
+use simwright::units::{Energy, Power};
+
+let second = SimDuration::from_secs(1).unwrap();
+let mut game = Recorder::new(Engine::new(second));
+game.run_until(SimTime(5_000_000_000), |_, _| {}).unwrap();
+
+let ore = ResourceId(0); // normally given by the catalogue
+let yard = game.add_inventory().unwrap();
+game.open(yard, ore, 100, 0).unwrap();
+let dig = Recipe {
+    inputs: vec![],
+    outputs: vec![(ore, 1)],
+    duration: second,
+    power: Power::from_watts(100).unwrap(),
+};
+let robot = game.add_machine(dig, yard, yard);
+let battery = game.add_battery(Battery {
+    capacity: Energy::from_joules(1_000),
+    charge: Energy::from_joules(1_000),
+    recharge: Power::default(),
+});
+game.set_battery(robot, Some(battery)).unwrap();
+game.set_cycles(robot, Some(0)).unwrap(); // it waits for an order
+
+let order = Command::SetCycles { machine: robot, cycles: Some(3) };
+game.submit(SimTime(6_000_000_000), order).unwrap();
+game.run_until(SimTime(20_000_000_000), |_, _| {}).unwrap();
+assert_eq!(game.engine().stores().balance(yard, ore).unwrap().total, 3);
+let replayed = game.journal().replay(|_, _| {}).unwrap();
+assert!(replayed.same_world(game.engine()));
+```
+
+- Stocks: `add_inventory`, `open`, `limit_space`, `set_unit_space`. Machines: `add_machine`, `add_battery`, `set_battery`, `set_maintenance`, `set_cycles`, `set_priority`, `set_keep_inputs`. Each does the same as the function of that name in `Stores` or `Engine`, at the current date.
+- A new machine starts at the next advance, at the current date. Make all its settings before that advance. With `set_cycles(machine, Some(0))`, it waits.
+- To add something at a given date, take an appointment with `schedule`, advance to this date, then add it.
+- `open` may bring an initial stock out of nothing. To pay for a purchase or move goods, use `Command::Transfer`.
+- A refusal changes nothing and is recorded too, as `Answer::Refused` or `Answer::StockRefused`.
+- An advance that stays at the same date can start a new machine. The journal then has an entry `Request::Advance`, which you did not ask for. `first_difference` ignores it.
+- Periodic systems, random deliveries, and the limits of power and energy are still set before `Recorder::new`.
 
 ## Show texts in several languages
 

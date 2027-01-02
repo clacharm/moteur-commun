@@ -347,6 +347,9 @@ pub enum Change {
 // impl Recipe
 pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
 
+// impl Maintenance
+pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId))
+
 pub struct Factory {
     // private fields
 }
@@ -594,6 +597,43 @@ pub enum Request {
     },
     Schedule(SimTime),
     Cancel(AppointmentId),
+    Advance,
+    AddInventory,
+    Open {
+        inventory: InventoryId,
+        resource: ResourceId,
+        capacity: u64,
+        initial: u64,
+    },
+    LimitSpace {
+        inventory: InventoryId,
+        capacity: u64,
+    },
+    SetUnitSpace {
+        inventory: InventoryId,
+        resource: ResourceId,
+        size: u64,
+    },
+    AddMachine {
+        recipe: Recipe,
+        from: InventoryId,
+        to: InventoryId,
+    },
+    AddBattery(Battery),
+    SetBattery {
+        machine: MachineId,
+        battery: Option<BatteryId>,
+    },
+    SetMaintenance {
+        machine: MachineId,
+        maintenance: Option<Maintenance>,
+    },
+    SetCycles {
+        machine: MachineId,
+        cycles: Option<u64>,
+    },
+    SetPriority(MachineId, u32),
+    SetKeepInputs(MachineId, bool),
 }
 
 pub enum Answer {
@@ -601,6 +641,11 @@ pub enum Answer {
     Scheduled(AppointmentId),
     Cancelled(bool),
     Refused(Error),
+    Done,
+    InventoryAdded(InventoryId),
+    MachineAdded(MachineId),
+    BatteryAdded(BatteryId),
+    StockRefused(Refusal),
 }
 
 pub struct Entry {
@@ -655,6 +700,32 @@ pub fn into_parts(self) -> (Engine, Journal)
 pub fn submit(&mut self, at: SimTime, command: Command) -> Result<Sequence, Error>
 pub fn schedule(&mut self, at: SimTime) -> Result<AppointmentId, Error>
 pub fn cancel(&mut self, id: AppointmentId) -> bool
+pub fn add_inventory(&mut self) -> Result<InventoryId, Refusal>
+pub fn open(
+    &mut self,
+    inventory: InventoryId,
+    resource: ResourceId,
+    capacity: u64,
+    initial: u64,
+) -> Result<(), Refusal>
+pub fn limit_space(&mut self, inventory: InventoryId, capacity: u64) -> Result<(), Refusal>
+pub fn set_unit_space(
+    &mut self,
+    inventory: InventoryId,
+    resource: ResourceId,
+    size: u64,
+) -> Result<(), Refusal>
+pub fn add_machine(&mut self, recipe: Recipe, from: InventoryId, to: InventoryId) -> MachineId
+pub fn add_battery(&mut self, battery: Battery) -> BatteryId
+pub fn set_battery(&mut self, machine: MachineId, battery: Option<BatteryId>) -> Result<(), Error>
+pub fn set_maintenance(
+    &mut self,
+    machine: MachineId,
+    maintenance: Option<Maintenance>,
+) -> Result<(), Error>
+pub fn set_cycles(&mut self, machine: MachineId, cycles: Option<u64>) -> Result<(), Error>
+pub fn set_priority(&mut self, machine: MachineId, priority: u32) -> Result<(), Error>
+pub fn set_keep_inputs(&mut self, machine: MachineId, keep: bool) -> Result<(), Error>
 pub fn pause(&mut self)
 pub fn resume(&mut self)
 pub fn set_speed(&mut self, numerator: NonZeroU32, denominator: NonZeroU32)

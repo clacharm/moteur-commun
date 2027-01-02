@@ -36,7 +36,8 @@ pub struct Recipe {
 }
 
 /// Entretien d'une machine, qui s'use d'une unité par cycle terminé.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Maintenance {
     /// Usure qui empêche tout nouveau cycle avant un entretien.
     pub limit: NonZeroU64,
@@ -175,6 +176,15 @@ impl Recipe {
     pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
         for (resource, _) in self.inputs.iter_mut().chain(&mut self.outputs) {
             visit(resource);
+        }
+    }
+}
+
+impl Maintenance {
+    /// Présente chaque ressource citée, pour la lire ou la renuméroter.
+    pub fn visit_resources(&mut self, visit: &mut dyn FnMut(&mut ResourceId)) {
+        for recipe in std::iter::once(&mut self.recipe).chain(&mut self.repair) {
+            recipe.visit_resources(visit);
         }
     }
 }
